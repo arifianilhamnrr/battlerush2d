@@ -1,0 +1,12 @@
+.godot/
+.DS_Store
+builds/
+*.log
+*.keystore
+*.jks
+online/worker/node_modules/
+online/worker/.dev.vars
+online/worker/.wrangler/
+tools/jdk/
+tools/venv/
+tools/templates/
