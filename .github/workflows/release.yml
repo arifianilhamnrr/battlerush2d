@@ -1,0 +1,135 @@
+name: Build & Release BattleRush2D
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.0.1)"
+        required: true
+        default: "v2.0.1"
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_STATUS: "stable"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup JDK 17 for Android export
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Godot ${{ env.GODOT_VERSION }}-${{ env.GODOT_STATUS }} and export templates
+        run: |
+          GODOT_TAG="${GODOT_VERSION}-${GODOT_STATUS}"
+          TEMPLATE_DIR="${HOME}/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_STATUS}"
+          mkdir -p "${HOME}/.local/bin" "${TEMPLATE_DIR}" /tmp/godot_dl
+
+          curl -fSL "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_linux.x86_64.zip" \
+            -o /tmp/godot_dl/godot.zip
+          unzip -q /tmp/godot_dl/godot.zip -d /tmp/godot_dl/bin
+          mv "/tmp/godot_dl/bin/Godot_v${GODOT_TAG}_linux.x86_64" "${HOME}/.local/bin/godot"
+          chmod +x "${HOME}/.local/bin/godot"
+          echo "${HOME}/.local/bin" >> "$GITHUB_PATH"
+
+          curl -fSL "https://github.com/godotengine/godot/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_export_templates.tpz" \
+            -o /tmp/godot_dl/templates.tpz
+          unzip -q /tmp/godot_dl/templates.tpz -d /tmp/godot_dl/tpl
+          mv /tmp/godot_dl/tpl/templates/* "${TEMPLATE_DIR}/"
+          rm -rf /tmp/godot_dl
+
+      - name: Configure Android debug keystore and Godot editor settings
+        run: |
+          KEYSTORE="/tmp/debug.keystore"
+          keytool -genkeypair -v \
+            -keystore "${KEYSTORE}" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          ANDROID_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          mkdir -p "${HOME}/.config/godot"
+          for cfg in editor_settings-4.7.tres editor_settings-4.tres; do
+            cat > "${HOME}/.config/godot/${cfg}" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          export/android/android_sdk_path = "${ANDROID_SDK}"
+          export/android/debug_keystore = "${KEYSTORE}"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+          done
+
+          sed -i "s|^keystore/debug=.*|keystore/debug=\"${KEYSTORE}\"|" export_presets.cfg
+
+      - name: Import project and run headless smoke test
+        run: |
+          godot --version
+          godot --headless --path . --import
+          godot --headless --path . --quit-after 30
+
+      - name: Export builds (Android, Windows, Linux, macOS)
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          mkdir -p builds/android builds/windows builds/linux builds/macos release_assets
+
+          godot --headless --path . --export-debug "Android" builds/android/BattleRush2D.apk
+          godot --headless --path . --export-release "Windows" builds/windows/BattleRush2D.exe
+          godot --headless --path . --export-release "Linux" builds/linux/BattleRush2D.x86_64
+          godot --headless --path . --export-release "macOS" builds/macos/BattleRush2D.zip
+
+          cp builds/android/BattleRush2D.apk "release_assets/BattleRush2D-${TAG}-android.apk"
+          cp builds/windows/BattleRush2D.exe "release_assets/BattleRush2D-${TAG}-windows.exe"
+          cp builds/linux/BattleRush2D.x86_64 "release_assets/BattleRush2D-${TAG}-linux.x86_64"
+          cp builds/macos/BattleRush2D.zip "release_assets/BattleRush2D-${TAG}-macos.zip"
+
+          (cd release_assets && sha256sum BattleRush2D-* > SHA256SUMS.txt)
+          ls -lh release_assets/
+          cat release_assets/SHA256SUMS.txt
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BattleRush2D-${{ steps.meta.outputs.tag }}
+          path: release_assets/*
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release_assets/* --clobber
+          else
+            gh release create "${TAG}" release_assets/* \
+              --title "BattleRush2D ${TAG}" \
+              --generate-notes
+          fi
