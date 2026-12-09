@@ -1,0 +1,16 @@
+{
+  "name": "battlerush2d-directory",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Zero-cost Cloudflare Worker + D1 room directory for BattleRush2D",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:create": "wrangler d1 create battlerush2d_rooms",
+    "db:migrate:local": "wrangler d1 execute battlerush2d_rooms --local --file=./schema.sql",
+    "db:migrate": "wrangler d1 execute battlerush2d_rooms --remote --file=./schema.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

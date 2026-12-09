@@ -40,6 +40,55 @@ const LEVELS := [
 var screen := "menu"
 var selected_level := 0
 var unlocked_level := 0
+var ui_scale := 1.0
+var ui_offset := Vector2.ZERO
+var ui_mouse := Vector2.ZERO
+var menu_time := 0.0
+var finish_time := 0.0
+var profile_stars := 0
+var fullscreen_enabled := true
+var shots_fired := 0
+var shots_hit := 0
+var damage_dealt := 0.0
+var damage_taken := 0.0
+var player_deaths := 0
+var player_died := false
+var lobby_tab := "browse"
+var ui_notice := ""
+var ui_notice_timer := 0.0
+var last_control_screen := ""
+var room_directory: RoomDirectory
+var directory_url := ""
+var room_list: Array = []
+var room_list_status := ""
+var selected_room: Dictionary = {}
+var host_room_id := ""
+var host_room_token := ""
+var host_room_name := "Ranger Operation"
+var host_public_address := ""
+var host_public_port := 24567
+var host_private := false
+var host_join_code := ""
+var heartbeat_timer := 0.0
+var heartbeat_in_flight := false
+var net_role := "player"
+var match_running := false
+var room_roles: Dictionary = {}
+var spectator_target_id := 0
+var spectator_players: Dictionary = {}
+var reconnect_enabled := false
+var reconnect_timer := 0.0
+var reconnect_attempts := 0
+var connect_timeout := 0.0
+var last_join_address := ""
+var last_join_port := 24567
+var last_join_role := "auto"
+var port_input: LineEdit
+var room_name_input: LineEdit
+var public_address_input: LineEdit
+var public_port_input: LineEdit
+var code_input: LineEdit
+var directory_input: LineEdit
 var level_index := 0
 var level_enemy_total := 0
 var level_elapsed := 0.0
@@ -124,18 +173,23 @@ func _ready() -> void:
 	show_touch_controls = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()
 	var font_resource: Font = load("res://assets/fonts/Rajdhani-SemiBold.ttf") as Font
 	if font_resource != null: ui_font = font_resource
-	corner_logo = load("res://assets/branding/uin_logo.png") as Texture2D
+	corner_logo = load("res://assets/branding/ranger_logo.png") as Texture2D
 	var profile := ConfigFile.new()
 	profile.load("user://player_profile.cfg")
 	battle_royale_rating = int(profile.get_value("ranked", "rating", 1000))
 	unlocked_level = clampi(int(profile.get_value("campaign", "unlocked_level", 0)),0,LEVELS.size()-1)
+	profile_stars = clampi(int(profile.get_value("campaign", "stars", unlocked_level)),0,LEVELS.size())
 	username_input = LineEdit.new()
 	username_input.position = Vector2(445, 262)
 	username_input.size = Vector2(390, 42)
-	username_input.placeholder_text = "CALLSIGN"
-	username_input.text = "Player 1"
+	username_input.placeholder_text = "CALLSIGN  (2-16 CHARACTERS)"
+	username_input.text = _sanitize_callsign(str(profile.get_value("profile", "callsign", "Ranger")))
+	username_input.max_length = 16
 	username_input.add_theme_font_override("font", ui_font)
 	username_input.add_theme_font_size_override("font_size", 20)
+	username_input.text_changed.connect(_on_callsign_changed)
+	username_input.text_submitted.connect(func(_text): _save_profile())
+	username_input.focus_exited.connect(_save_profile)
 	add_child(username_input)
 	address_input = LineEdit.new()
 	address_input.position = Vector2(445, 350)
@@ -145,7 +199,20 @@ func _ready() -> void:
 	address_input.add_theme_font_override("font", ui_font)
 	address_input.add_theme_font_size_override("font_size", 20)
 	add_child(address_input)
+	port_input = _make_text_input("UDP PORT","24567",5)
+	room_name_input = _make_text_input("ROOM NAME","Ranger Operation",40)
+	public_address_input = _make_text_input("PLAYIT.GG PUBLIC ADDRESS","",120)
+	public_port_input = _make_text_input("PUBLIC PORT","24567",5)
+	code_input = _make_text_input("PRIVATE ROOM CODE","",12)
+	directory_input = _make_text_input("https://your-worker.workers.dev","",200)
+	room_directory = RoomDirectory.new()
+	add_child(room_directory)
+	_load_online_config()
+	directory_input.text = directory_url
+	directory_input.text_submitted.connect(func(_text): _save_online_config())
+	directory_input.focus_exited.connect(_save_online_config)
 	_sync_control_positions()
+	_apply_display_settings()
 	music_player = AudioStreamPlayer.new()
 	var music_stream: AudioStreamWAV = load("res://assets/audio/music_loop.wav") as AudioStreamWAV
 	music_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
@@ -171,26 +238,148 @@ func _ready() -> void:
 		sfx_players[sound_name] = player_node
 	if audio_output_available: music_player.play()
 
+func _make_text_input(placeholder: String, default_text: String, max_length: int) -> LineEdit:
+	var input := LineEdit.new()
+	input.placeholder_text = placeholder
+	input.text = default_text
+	input.max_length = max_length
+	input.add_theme_font_override("font",ui_font)
+	input.add_theme_font_size_override("font_size",18)
+	add_child(input)
+	return input
+
+func _load_online_config() -> void:
+	var config := ConfigFile.new()
+	if config.load("user://online_config.cfg") == OK:
+		directory_url = str(config.get_value("directory","url",""))
+	elif config.load("res://online/online_config.cfg") == OK:
+		directory_url = str(config.get_value("directory","url",""))
+	if room_directory != null: room_directory.configure(directory_url)
+
+func _save_online_config() -> void:
+	directory_url = directory_input.text.strip_edges().trim_suffix("/")
+	if room_directory != null: room_directory.configure(directory_url)
+	var config := ConfigFile.new()
+	config.set_value("directory","url",directory_url)
+	config.save("user://online_config.cfg")
+	room_list_status = "Directory URL saved." if not directory_url.is_empty() else "Directory URL cleared."
+	_refresh_room_list()
+
+func _sanitize_room_code(value: String) -> String:
+	var allowed: String = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	var output: String = ""
+	for i in value.length():
+		var character: String = value.substr(i,1).to_upper()
+		if allowed.contains(character): output += character
+		if output.length() >= 12: break
+	return output
+
+func _refresh_room_list() -> void:
+	if room_directory == null: return
+	if not room_directory.is_configured():
+		room_list = []
+		room_list_status = "Set a Cloudflare Worker URL in HOST ROOM, or paste one here, to browse public rooms."
+		queue_redraw()
+		return
+	room_list_status = "Refreshing room directory..."
+	queue_redraw()
+	var result: Dictionary = await room_directory.fetch_rooms()
+	if result.get("ok",false):
+		room_list = result.get("rooms",[])
+		if not (room_list is Array): room_list = []
+		room_list_status = "%d public room%s available." % [room_list.size(),"" if room_list.size() == 1 else "s"]
+	else:
+		room_list = []
+		room_list_status = "Directory unavailable: %s" % str(result.get("error","unknown error"))
+	queue_redraw()
+
+func _join_selected_room() -> void:
+	if selected_room.is_empty():
+		net_status = "Select a room first."
+		_notify(net_status)
+		return
+	_join_room_entry(selected_room)
+
+func _join_room_entry(room: Dictionary) -> void:
+	var address: String = str(room.get("address","")).strip_edges()
+	var port: int = int(room.get("port",room_port))
+	if address.is_empty():
+		net_status = "That room has no public address yet."
+		_notify(net_status)
+		return
+	_client_join_room(address,port,"player")
+
+func _join_by_code() -> void:
+	if room_directory == null or not room_directory.is_configured():
+		net_status = "Configure the directory URL before joining by code."
+		_notify(net_status)
+		return
+	var code: String = _sanitize_room_code(code_input.text)
+	if code.length() < 4:
+		net_status = "Enter the private room code."
+		_notify(net_status)
+		return
+	room_list_status = "Looking up room code %s..." % code
+	var result: Dictionary = await room_directory.fetch_rooms(code)
+	if not result.get("ok",false):
+		room_list_status = "Code lookup failed: %s" % str(result.get("error","unknown error"))
+		return
+	var rooms: Array = result.get("rooms",[])
+	if rooms.is_empty():
+		room_list_status = "No room found with code %s." % code
+		return
+	var room: Dictionary = rooms[0]
+	room_list_status = "Found %s. Joining..." % str(room.get("name","room"))
+	_join_room_entry(room)
+
 func _view_size() -> Vector2:
 	return get_viewport().get_visible_rect().size
 
-func _view_origin() -> Vector2:
-	# The 1280x720 design area stays centered while the world fills the rest.
+func _refresh_ui_metrics() -> void:
 	var view: Vector2 = _view_size()
-	return Vector2(maxf(0.0,(view.x-W)*0.5), maxf(0.0,(view.y-H)*0.5))
+	ui_scale = clampf(minf(view.x/W, view.y/H),0.5,4.0)
+	ui_offset = (view - Vector2(W,H)*ui_scale)*0.5
+	ui_mouse = (get_viewport().get_mouse_position()-ui_offset)/ui_scale
+
+func _view_origin() -> Vector2:
+	# The design canvas stays centered while the world fills the extra space.
+	return ui_offset
 
 func _ui_point(point: Vector2) -> Vector2:
-	return point - _view_origin()
+	return (point-ui_offset)/ui_scale
 
 func _aim_point(point: Vector2) -> Vector2:
-	return Vector2(point.x, point.y - _view_origin().y)
+	return Vector2(point.x, (point.y-ui_offset.y)/ui_scale)
+
+func _place_control(control: LineEdit, design_position: Vector2, design_size: Vector2) -> void:
+	if control == null: return
+	control.position = ui_offset+design_position*ui_scale
+	control.size = design_size*ui_scale
+	control.add_theme_font_size_override("font_size",maxi(11,int(17*ui_scale)))
 
 func _sync_control_positions() -> void:
-	var origin: Vector2 = _view_origin()
-	if username_input != null: username_input.position = Vector2(445,262) + origin
-	if address_input != null: address_input.position = Vector2(445,350) + origin
+	_refresh_ui_metrics()
+	var host_tab: bool = screen == "lobby" and lobby_tab == "host"
+	var browse_tab: bool = screen == "lobby" and lobby_tab == "browse"
+	var direct_tab: bool = screen == "lobby" and lobby_tab == "direct"
+	if screen == "settings":
+		_place_control(username_input,Vector2(640,552),Vector2(260,38))
+	elif host_tab:
+		_place_control(username_input,Vector2(640,205),Vector2(360,38))
+	if host_tab:
+		_place_control(room_name_input,Vector2(640,260),Vector2(360,38))
+		_place_control(public_address_input,Vector2(640,320),Vector2(360,38))
+		_place_control(public_port_input,Vector2(640,380),Vector2(160,38))
+		_place_control(code_input,Vector2(820,380),Vector2(180,38))
+		_place_control(directory_input,Vector2(640,440),Vector2(360,38))
+	elif browse_tab:
+		_place_control(code_input,Vector2(870,525),Vector2(280,36))
+	elif direct_tab:
+		_place_control(address_input,Vector2(500,290),Vector2(500,38))
+		_place_control(port_input,Vector2(500,352),Vector2(160,38))
 
 func _on_viewport_size_changed() -> void:
+	_refresh_ui_metrics()
 	_sync_control_positions()
 	queue_redraw()
 
@@ -201,13 +390,17 @@ func _configure_display() -> void:
 	else:
 		DisplayServer.window_set_min_size(Vector2i(960,540))
 
+func _apply_display_settings() -> void:
+	if DisplayServer.get_name() == "headless": return
+	if OS.has_feature("mobile"): return
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen_enabled else DisplayServer.WINDOW_MODE_WINDOWED)
+	if not fullscreen_enabled: DisplayServer.window_set_min_size(Vector2i(960,540))
+
 func _toggle_fullscreen() -> void:
 	if DisplayServer.get_name() == "headless": return
-	var mode: int = DisplayServer.window_get_mode()
-	if mode == DisplayServer.WINDOW_MODE_FULLSCREEN or mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-	else:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	fullscreen_enabled = not fullscreen_enabled
+	_apply_display_settings()
+	_save_audio_settings()
 
 func _update_backdrop_colors() -> void:
 	var data: Dictionary = LEVELS[level_index]
@@ -243,9 +436,23 @@ func _exit_tree() -> void:
 			player_node.stream = null
 
 func _process(delta: float) -> void:
+	menu_time += delta
+	if screen in ["victory","gameover"]: finish_time += delta
+	if ui_notice_timer > 0.0: ui_notice_timer = maxf(0.0,ui_notice_timer-delta)
 	_update_overlay_visibility()
 	if screen == "victory": victory_elapsed += delta
 	if screen == "playing": level_transition_alpha = maxf(0.0,level_transition_alpha-delta*1.8)
+	if reconnect_timer > 0.0:
+		reconnect_timer = maxf(0.0,reconnect_timer-delta)
+		if reconnect_timer == 0.0: _attempt_reconnect()
+	if screen == "connecting" and net_active and connect_timeout > 0.0:
+		connect_timeout = maxf(0.0,connect_timeout-delta)
+		if connect_timeout == 0.0: _handle_connection_lost("Connection timed out.")
+	if net_host and not host_room_id.is_empty():
+		heartbeat_timer += delta
+		if heartbeat_timer >= 20.0:
+			heartbeat_timer = 0.0
+			_send_host_heartbeat()
 	if net_active:
 		if net_host:
 			if screen == "playing":
@@ -258,10 +465,13 @@ func _process(delta: float) -> void:
 			net_snapshot_timer += delta
 			if net_snapshot_timer >= 0.05:
 				net_snapshot_timer = 0.0
-				if multiplayer.has_multiplayer_peer(): _rpc_receive_snapshot.rpc(_make_network_snapshot())
+				if multiplayer.has_multiplayer_peer(): _rpc_receive_snapshot.rpc(var_to_bytes(_make_network_snapshot()).compress(FileAccess.COMPRESSION_ZSTD))
 		else:
 			if screen == "playing":
-				_send_network_input(delta)
+				if net_role == "spectator":
+					camera_x = lerpf(camera_x,_camera_target_for(_spectator_focus_x()),1.0-exp(-6.0*delta))
+				else:
+					_send_network_input(delta)
 				ambience_player.volume_db = _volume_db("environment", -13.0)
 				if audio_output_available and not ambience_player.playing: ambience_player.play()
 			elif ambience_player.playing:
@@ -379,24 +589,45 @@ func _volume_db(category: String, fallback_db: float) -> float:
 
 func _load_audio_settings() -> void:
 	var config := ConfigFile.new()
-	if config.load("user://battlerush_settings.cfg") != OK: return
-	for category in ["music", "shooting", "explosions", "environment"]:
-		audio_levels[category] = clampf(float(config.get_value("audio",category,audio_levels[category])),0.0,1.0)
-	audio_muted = bool(config.get_value("audio","muted",false))
+	if config.load("user://battlerush_settings.cfg") == OK:
+		for category in ["music", "shooting", "explosions", "environment"]:
+			audio_levels[category] = clampf(float(config.get_value("audio",category,audio_levels[category])),0.0,1.0)
+		audio_muted = bool(config.get_value("audio","muted",false))
+		fullscreen_enabled = bool(config.get_value("display","fullscreen",true))
+		screen_shake_enabled = bool(config.get_value("display","screen_shake",true))
+		touch_controls_preview = bool(config.get_value("display","touch_preview",false))
+	_apply_display_settings()
 
 func _save_audio_settings() -> void:
 	var config := ConfigFile.new()
+	config.load("user://battlerush_settings.cfg")
 	for category in ["music", "shooting", "explosions", "environment"]:
 		config.set_value("audio",category,audio_levels[category])
 	config.set_value("audio","muted",audio_muted)
+	config.set_value("display","fullscreen",fullscreen_enabled)
+	config.set_value("display","screen_shake",screen_shake_enabled)
+	config.set_value("display","touch_preview",touch_controls_preview)
 	config.save("user://battlerush_settings.cfg")
-	music_player.volume_db = _volume_db("music",0.0)
-	ambience_player.volume_db = _volume_db("environment",0.0)
+	if music_player != null: music_player.volume_db = _volume_db("music",0.0)
+	if ambience_player != null: ambience_player.volume_db = _volume_db("environment",0.0)
 
 func _update_overlay_visibility() -> void:
+	var host_tab: bool = screen == "lobby" and lobby_tab == "host"
+	var browse_tab: bool = screen == "lobby" and lobby_tab == "browse"
+	var direct_tab: bool = screen == "lobby" and lobby_tab == "direct"
 	if username_input != null:
-		username_input.visible = screen == "lobby"
-		address_input.visible = screen == "lobby"
+		username_input.visible = screen == "settings" or host_tab
+		address_input.visible = direct_tab
+		port_input.visible = direct_tab
+		room_name_input.visible = host_tab
+		public_address_input.visible = host_tab
+		public_port_input.visible = host_tab
+		code_input.visible = host_tab or browse_tab
+		code_input.placeholder_text = "PRIVATE ROOM CODE" if host_tab else "JOIN BY ROOM CODE"
+		directory_input.visible = host_tab
+	if last_control_screen != screen+"|"+lobby_tab:
+		last_control_screen = screen+"|"+lobby_tab
+		_sync_control_positions()
 
 func _update_touch_controls() -> void:
 	touch_move_vector = Vector2.ZERO
@@ -433,54 +664,211 @@ func _touch_button_at(point: Vector2) -> String:
 			return button_name
 	return ""
 
+func _random_join_code() -> String:
+	var alphabet := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	var code := ""
+	for i in 5: code += alphabet[randi() % alphabet.length()]
+	return code
+
+func _active_player_count() -> int:
+	var count: int = 0
+	for role in room_roles.values():
+		if str(role) == "player": count += 1
+	return count
+
+func _player_keys() -> Array:
+	var keys: Array = []
+	for key in room_roles.keys():
+		if str(room_roles[key]) == "player": keys.append(key)
+	return keys
+
 func _host_create_room() -> void:
+	var room_name: String = room_name_input.text.strip_edges() if room_name_input != null else "Ranger Operation"
+	if room_name.length() < 2: room_name = "Ranger Operation"
+	host_room_name = room_name
+	host_public_address = public_address_input.text.strip_edges() if public_address_input != null else ""
+	host_public_port = int(public_port_input.text) if public_port_input != null and public_port_input.text.is_valid_int() else room_port
+	host_public_port = clampi(host_public_port,1,65535)
+	host_join_code = _sanitize_room_code(code_input.text) if code_input != null else ""
+	host_private = not host_join_code.is_empty()
+	if host_private and host_join_code.length() < 4: host_join_code = _random_join_code()
+	if not host_private: host_join_code = ""
+	_leave_network(false)
 	var peer := ENetMultiplayerPeer.new()
 	var result: Error = peer.create_server(room_port, 7)
 	if result != OK:
 		net_status = "Could not open UDP port %d (%s)." % [room_port, error_string(result)]
+		_notify(net_status)
+		screen = "lobby"
 		return
-	_leave_network(false)
 	multiplayer.multiplayer_peer = peer
 	net_host = true
 	net_active = true
+	net_role = "host"
+	match_running = false
+	reconnect_enabled = false
 	network_player_name = _callsign()
 	room_players = {str(multiplayer.get_unique_id()):network_player_name}
+	room_roles = {str(multiplayer.get_unique_id()):"player"}
 	remote_players.clear()
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
-	net_status = "Room open on UDP %d. Share your public IP with players." % room_port
 	screen = "lobby"
+	lobby_tab = "room"
+	net_status = "Room open on UDP %d." % room_port
+	if not host_public_address.is_empty() and room_directory != null and room_directory.is_configured():
+		_register_host_room()
+	else:
+		net_status = "Room open on UDP %d. LAN/direct only; add a playit.gg address to list it online." % room_port
 	_broadcast_room_roster()
 
-func _client_join_room() -> void:
-	var address: String = address_input.text.strip_edges()
+func _register_host_room() -> void:
+	if not net_host or room_directory == null or not room_directory.is_configured(): return
+	var result: Dictionary = await room_directory.register_room({
+		"name":host_room_name,
+		"host_name":network_player_name,
+		"address":host_public_address,
+		"port":host_public_port,
+		"mode":match_mode,
+		"mission":selected_level,
+		"players":_active_player_count(),
+		"max_players":8,
+		"is_private":host_private,
+		"join_code":host_join_code
+	})
+	if result.get("ok",false):
+		host_room_id = str(result.get("id",""))
+		host_room_token = str(result.get("token",""))
+		net_status = "Room listed online as %s." % host_room_id
+		_notify("Room published to the directory.")
+		_send_host_heartbeat()
+	else:
+		net_status = "Room open, but directory listing failed: %s" % str(result.get("error","unknown error"))
+		_notify(net_status)
+
+func _send_host_heartbeat() -> void:
+	if not net_host or host_room_id.is_empty() or heartbeat_in_flight or room_directory == null: return
+	heartbeat_in_flight = true
+	var result: Dictionary = await room_directory.heartbeat(host_room_id,host_room_token,{
+		"players":_active_player_count(),
+		"mode":match_mode,
+		"mission":selected_level
+	})
+	heartbeat_in_flight = false
+	if not result.get("ok",false):
+		host_room_id = ""
+		host_room_token = ""
+		net_status = "Directory listing expired. Restart the room to relist."
+
+func _remove_host_room() -> void:
+	if host_room_id.is_empty() or room_directory == null: return
+	var room_id: String = host_room_id
+	var token: String = host_room_token
+	host_room_id = ""
+	host_room_token = ""
+	await room_directory.remove_room(room_id,token)
+
+func _client_join_room(address_override: String = "", port_override: int = -1, role: String = "auto") -> void:
+	var address: String = address_override.strip_edges()
+	if address.is_empty() and address_input != null: address = address_input.text.strip_edges()
+	var port: int = port_override
+	if port <= 0 and port_input != null and port_input.text.is_valid_int(): port = int(port_input.text)
+	if port <= 0: port = room_port
 	if address.is_empty():
-		net_status = "Enter the host's public or LAN IP address first."
+		net_status = "Enter the host's public, playit.gg, or LAN address first."
+		_notify(net_status)
 		return
+	_connect_to(address,port,role,false)
+
+func _connect_to(address: String, port: int, role: String, is_reconnect: bool) -> void:
+	var previous_attempts: int = reconnect_attempts
 	_leave_network(false)
 	var peer := ENetMultiplayerPeer.new()
-	var result: Error = peer.create_client(address, room_port)
+	var result: Error = peer.create_client(address, port)
 	if result != OK:
 		net_status = "Could not start connection (%s)." % error_string(result)
+		_notify(net_status)
 		screen = "lobby"
 		return
 	multiplayer.multiplayer_peer = peer
 	net_host = false
 	net_active = true
+	net_role = role
+	match_running = false
+	last_join_address = address
+	last_join_port = port
+	last_join_role = role
+	host_public_address = address
+	host_public_port = port
+	reconnect_enabled = true
+	reconnect_attempts = previous_attempts if is_reconnect else 0
 	network_player_name = _callsign()
-	net_status = "Connecting to %s:%d..." % [address, room_port]
+	net_status = "Connecting to %s:%d..." % [address, port]
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
 	screen = "connecting"
+	reconnect_timer = 0.0
+	connect_timeout = 8.0
+
+func _handle_connection_lost(reason: String) -> void:
+	if reconnect_enabled and reconnect_attempts < 5:
+		reconnect_attempts += 1
+		reconnect_timer = 2.0
+		screen = "connecting"
+		net_status = "%s Reconnecting (%d/5)..." % [reason,reconnect_attempts]
+		connect_timeout = 0.0
+		net_active = false
+		net_host = false
+		remote_players.clear()
+		if multiplayer.has_multiplayer_peer():
+			if multiplayer.multiplayer_peer is ENetMultiplayerPeer: multiplayer.multiplayer_peer.close()
+			multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	else:
+		reconnect_enabled = false
+		_leave_network(false)
+		screen = "lobby"
+		net_status = reason
+		_notify(reason)
+
+func _attempt_reconnect() -> void:
+	if last_join_address.is_empty():
+		_leave_network(false)
+		screen = "lobby"
+		return
+	_connect_to(last_join_address,last_join_port,last_join_role,true)
+
+func _sanitize_callsign(value: String) -> String:
+	var cleaned := ""
+	for character in value.strip_edges():
+		if cleaned.length() >= 16: break
+		var code: int = character.unicode_at(0)
+		var allowed: bool = (code >= 48 and code <= 57) or (code >= 65 and code <= 90) or (code >= 97 and code <= 122) or character in [" ", "_", "-", "."]
+		if allowed: cleaned += character
+	cleaned = cleaned.strip_edges()
+	if cleaned.length() < 2: cleaned = "Ranger"
+	return cleaned
+
+func _on_callsign_changed(_value: String) -> void:
+	ui_notice = ""
+	ui_notice_timer = 0.0
+
+func _save_profile() -> void:
+	var profile := ConfigFile.new()
+	profile.load("user://player_profile.cfg")
+	var safe_name: String = _sanitize_callsign(username_input.text if username_input != null else "Ranger")
+	profile.set_value("profile", "callsign", safe_name)
+	profile.set_value("campaign", "unlocked_level", unlocked_level)
+	profile.set_value("campaign", "stars", profile_stars)
+	profile.set_value("ranked", "rating", battle_royale_rating)
+	profile.save("user://player_profile.cfg")
 
 func _callsign() -> String:
-	var value: String = username_input.text.strip_edges()
-	if value == "Player 1": return "Player 1" if net_host else "Player 2"
-	if value.is_empty(): return "Ranger 1" if net_host else "Ranger 2"
-	return value.substr(0,18)
+	var value: String = _sanitize_callsign(username_input.text if username_input != null else "Ranger")
+	return value
 
 func _leave_network(show_menu: bool = true) -> void:
+	if net_host and not host_room_id.is_empty(): _remove_host_room()
 	if multiplayer.peer_connected.is_connected(_on_peer_connected): multiplayer.peer_connected.disconnect(_on_peer_connected)
 	if multiplayer.peer_disconnected.is_connected(_on_peer_disconnected): multiplayer.peer_disconnected.disconnect(_on_peer_disconnected)
 	if multiplayer.connected_to_server.is_connected(_on_connected_to_server): multiplayer.connected_to_server.disconnect(_on_connected_to_server)
@@ -492,37 +880,50 @@ func _leave_network(show_menu: bool = true) -> void:
 		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	net_active = false
 	net_host = false
+	net_role = "player"
+	match_running = false
+	reconnect_enabled = false
+	reconnect_timer = 0.0
+	reconnect_attempts = 0
+	connect_timeout = 0.0
+	host_room_id = ""
+	host_room_token = ""
+	heartbeat_in_flight = false
 	remote_players.clear()
 	room_players.clear()
+	room_roles.clear()
+	spectator_players.clear()
 	if show_menu: screen = "menu"
 
 func _on_peer_connected(id: int) -> void:
 	if not net_host: return
 	var key: String = str(id)
-	remote_players[key] = _new_remote_player(id)
 	room_players[key] = "Joining..."
+	room_roles[key] = "pending"
 	_broadcast_room_roster()
 
 func _on_peer_disconnected(id: int) -> void:
 	var key: String = str(id)
 	remote_players.erase(key)
 	room_players.erase(key)
-	if net_host: _broadcast_room_roster()
+	room_roles.erase(key)
+	if net_host:
+		_broadcast_room_roster()
+		_send_host_heartbeat()
 
 func _on_connected_to_server() -> void:
+	reconnect_attempts = 0
+	connect_timeout = 0.0
 	net_status = "Connected. Joining the room..."
-	server_register_name.rpc_id(1, network_player_name)
+	server_register_name.rpc_id(1, network_player_name, net_role)
 	if screen == "connecting": screen = "lobby"
+	if screen == "lobby": lobby_tab = "room"
 
 func _on_connection_failed() -> void:
-	net_status = "Connection failed. Check the IP and UDP port %d." % room_port
-	_leave_network(false)
-	screen = "lobby"
+	_handle_connection_lost("Connection failed. Check the address and UDP port.")
 
 func _on_server_disconnected() -> void:
-	net_status = "The host disconnected."
-	_leave_network(false)
-	screen = "lobby"
+	_handle_connection_lost("The host disconnected.")
 
 func _new_remote_player(id: int) -> Dictionary:
 	return {"pos":Vector2(150.0 + (id % 5) * 38.0,535.0), "vel":Vector2.ZERO, "health":100.0, "fuel":100.0, "grounded":false, "facing":1.0, "invuln":0.0, "name":"Ranger", "ammo":[12,30,6,5,60], "reserve":[0,90,24,20,180], "weapon":0, "input":{}, "fire_timer":0.0, "reload_timer":0.0, "muzzle":0.0, "dead":false}
@@ -533,19 +934,31 @@ func _on_multiplayer_lobby_started() -> void:
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 
 @rpc("any_peer", "call_remote", "reliable")
-func server_register_name(callsign: String) -> void:
+func server_register_name(callsign: String, requested_role: String = "auto") -> void:
 	if not net_host: return
 	var sender: int = multiplayer.get_remote_sender_id()
 	if sender <= 1 or sender > 2147483647: return
-	var safe_name: String = callsign.strip_edges().substr(0, 18)
-	if safe_name.is_empty(): safe_name = "Ranger"
+	var safe_name: String = _sanitize_callsign(callsign)
 	var key: String = str(sender)
 	safe_name = _make_callsign_unique(safe_name,key)
-	if not remote_players.has(key): remote_players[key] = _new_remote_player(sender)
-	remote_players[key].name = safe_name
+	var role: String = "spectator" if requested_role == "spectator" else "player"
+	var already_player: bool = str(room_roles.get(key,"")) == "player"
+	if already_player and not match_running: role = "player"
+	elif role == "player" and (match_running or _active_player_count() >= 7): role = "spectator"
 	room_players[key] = safe_name
+	room_roles[key] = role
+	if role == "player":
+		if not remote_players.has(key): remote_players[key] = _new_remote_player(sender)
+		remote_players[key].name = safe_name
+	else:
+		remote_players.erase(key)
 	_broadcast_room_roster()
-	_rpc_room_roster.rpc_id(sender, room_players.duplicate(true), net_status, match_mode, selected_level)
+	_rpc_join_result.rpc_id(sender,role,room_players.duplicate(true),room_roles.duplicate(true),net_status,match_mode,selected_level,match_running,host_room_name)
+	if match_running:
+		_rpc_start_match.rpc_id(sender,selected_level,match_mode == "battle_royale")
+		if multiplayer.has_multiplayer_peer():
+			_rpc_receive_snapshot.rpc_id(sender,var_to_bytes(_make_network_snapshot()).compress(FileAccess.COMPRESSION_ZSTD))
+	_send_host_heartbeat()
 
 func _make_callsign_unique(candidate: String, ignore_key: String) -> String:
 	var base_name: String = candidate.strip_edges().substr(0,18)
@@ -568,27 +981,49 @@ func _make_callsign_unique(candidate: String, ignore_key: String) -> String:
 
 func _broadcast_room_roster() -> void:
 	if not net_host: return
-	_rpc_room_roster.rpc(room_players.duplicate(true), net_status, match_mode, selected_level)
+	_rpc_room_roster.rpc(room_players.duplicate(true),room_roles.duplicate(true),net_status,match_mode,selected_level,host_room_name)
 
 @rpc("authority", "call_remote", "reliable")
-func _rpc_room_roster(roster: Dictionary, status_text: String, host_mode: String, host_level: int) -> void:
+func _rpc_room_roster(roster: Dictionary, roles: Dictionary, status_text: String, host_mode: String, host_level: int, room_name: String = "Ranger Operation") -> void:
 	room_players = roster.duplicate(true)
+	room_roles = roles.duplicate(true)
+	var local_peer_key: String = str(multiplayer.get_unique_id())
+	if room_players.has(local_peer_key): network_player_name = str(room_players[local_peer_key])
+	if room_roles.has(local_peer_key): net_role = str(room_roles[local_peer_key])
+	net_status = status_text
+	match_mode = host_mode
+	selected_level = clampi(host_level,0,LEVELS.size()-1)
+	host_room_name = room_name
+	if screen == "connecting": screen = "lobby"
+	if screen == "lobby": lobby_tab = "room"
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_join_result(role: String, roster: Dictionary, roles: Dictionary, status_text: String, host_mode: String, host_level: int, running: bool, room_name: String = "Ranger Operation") -> void:
+	net_role = role
+	room_players = roster.duplicate(true)
+	room_roles = roles.duplicate(true)
 	var local_peer_key: String = str(multiplayer.get_unique_id())
 	if room_players.has(local_peer_key): network_player_name = str(room_players[local_peer_key])
 	net_status = status_text
 	match_mode = host_mode
 	selected_level = clampi(host_level,0,LEVELS.size()-1)
+	match_running = running
+	host_room_name = room_name
 	if screen == "connecting": screen = "lobby"
+	if screen == "lobby": lobby_tab = "room"
+	_notify("Joined as %s." % ("SPECTATOR" if role == "spectator" else "PLAYER"))
 
 func _host_start_match() -> void:
 	if not net_host: return
 	if match_mode == "battle_royale":
-		if room_players.size() < 2:
+		if _active_player_count() < 2:
 			net_status = "Battle Royale needs at least 2 connected players."
+			_notify(net_status)
 			return
 		_start_battle_royale_host()
 		return
 	_start_level(selected_level)
+	match_running = true
 	for key in remote_players.keys():
 		remote_players[key] = _new_remote_player(int(key))
 		remote_players[key].name = room_players.get(key, "Ranger")
@@ -600,6 +1035,7 @@ func _host_start_match() -> void:
 		remote_players[spawn_key].pos = Vector2(remote_spawn_x,_ground_surface_y(remote_spawn_x)-20.0)
 	_rpc_start_match.rpc(selected_level, false)
 	net_status = "Campaign co-op in progress"
+	_send_host_heartbeat()
 
 func _start_battle_royale_host() -> void:
 	_start_level(1)
@@ -615,8 +1051,10 @@ func _start_battle_royale_host() -> void:
 		remote_players[key].name = room_players.get(key, "Ranger")
 		var remote_spawn: Vector2 = spawn_points[mini(i + 1, spawn_points.size() - 1)]
 		remote_players[key].pos = Vector2(remote_spawn.x,_ground_surface_y(remote_spawn.x)-20.0)
+	match_running = true
 	_rpc_start_match.rpc(1, true)
 	net_status = "Private Battle Royale in progress • 8-player room"
+	_send_host_heartbeat()
 
 func _configure_battle_royale_arena() -> void:
 	match_mode = "battle_royale"
@@ -639,6 +1077,8 @@ func _configure_battle_royale_arena() -> void:
 
 @rpc("authority", "call_remote", "reliable")
 func _rpc_start_match(index: int, is_battle_royale: bool = false) -> void:
+	match_running = true
+	local_paused = false
 	_start_level(index)
 	match_mode = "battle_royale" if is_battle_royale else "campaign"
 	if is_battle_royale:
@@ -765,6 +1205,14 @@ func _shoot_remote_player(state: Dictionary, shooter_id: int = -1) -> void:
 		bullets.append({"pos":state.pos+Vector2(0,-13)+direction*29,"vel":direction*PROJECTILE_SPEEDS[remote_weapon],"damage":WEAPON_DAMAGE[remote_weapon],"friendly":true,"life":[1.55,1.35,0.78,2.1,1.1][remote_weapon],"owner_id":shooter_id})
 	_play_sfx("shoot")
 
+func _snapshot_player(state: Dictionary) -> Dictionary:
+	var compact: Dictionary = {}
+	for field in ["pos","vel","health","fuel","grounded","facing","invuln","name","weapon","ammo","reserve","reload_timer","fire_timer","muzzle","dead"]:
+		if state.has(field): compact[field] = state[field]
+	var aim: Vector2 = state.get("input",{}).get("aim",Vector2(float(state.get("facing",1.0)),0.0))
+	compact["input"] = {"aim":aim}
+	return compact
+
 func _make_network_snapshot() -> Dictionary:
 	var players: Dictionary = {}
 	var host_state: Dictionary = player.duplicate(true)
@@ -773,14 +1221,29 @@ func _make_network_snapshot() -> Dictionary:
 	host_state.ammo = ammo.duplicate()
 	host_state.reserve = reserve_ammo.duplicate()
 	host_state.reload_timer = reload_timer
-	players[str(multiplayer.get_unique_id())] = host_state
-	for key in remote_players.keys(): players[key] = (remote_players[key] as Dictionary).duplicate(true)
+	players[str(multiplayer.get_unique_id())] = _snapshot_player(host_state)
+	for key in remote_players.keys(): players[key] = _snapshot_player(remote_players[key])
+	var compact_enemies: Array = []
+	for enemy in enemies:
+		var enemy_flags: int = (1 if enemy.advanced else 0) + (2 if bool(enemy.get("boss",false)) else 0)
+		compact_enemies.append([enemy.pos.x,enemy.pos.y,enemy.dir,enemy.health,enemy.max_health,int(enemy.variant),enemy_flags])
+	var compact_bullets: Array = []
+	for bullet in bullets:
+		compact_bullets.append([bullet.pos.x,bullet.pos.y,bullet.vel.x,bullet.vel.y,1 if bool(bullet.friendly) else 0])
+	var compact_pickups: Array = []
+	for item in pickups:
+		compact_pickups.append([item.pos.x,item.pos.y])
 	var published_screen: String = "pause" if screen == "settings" else screen
-	return {"screen":published_screen,"level":level_index,"camera":camera_x,"players":players,"enemies":enemies.duplicate(true),"bullets":bullets.duplicate(true),"pickups":pickups.duplicate(true),"kills":kills,"score":score,"enemy_total":level_enemy_total,"extraction":extraction_open,"room_players":room_players.duplicate(true),"match_mode":match_mode,"br_elapsed":battle_royale_elapsed,"br_zone_radius":battle_royale_zone_radius,"br_winner_id":battle_royale_winner_id,"level_elapsed":level_elapsed}
+	return {"screen":published_screen,"level":level_index,"camera":camera_x,"players":players,"enemies":compact_enemies,"bullets":compact_bullets,"pickups":compact_pickups,"kills":kills,"score":score,"enemy_total":level_enemy_total,"extraction":extraction_open,"room_players":room_players.duplicate(true),"room_roles":room_roles.duplicate(true),"match_running":match_running,"match_mode":match_mode,"br_elapsed":battle_royale_elapsed,"br_zone_radius":battle_royale_zone_radius,"br_winner_id":battle_royale_winner_id,"level_elapsed":level_elapsed}
 
 @rpc("authority", "call_remote", "unreliable_ordered")
-func _rpc_receive_snapshot(snapshot: Dictionary) -> void:
+func _rpc_receive_snapshot(payload: PackedByteArray) -> void:
 	if net_host: return
+	if payload.size() < 8: return
+	var decompressed: PackedByteArray = payload.decompress(65536, FileAccess.COMPRESSION_ZSTD)
+	if decompressed.size() < 4: return
+	var snapshot: Variant = bytes_to_var(decompressed)
+	if not (snapshot is Dictionary): return
 	var old_local_health: float = float(player.get("health",100.0))
 	var old_kills: int = kills
 	var old_bullet_count: int = network_bullet_count
@@ -795,26 +1258,58 @@ func _rpc_receive_snapshot(snapshot: Dictionary) -> void:
 	var player_states: Dictionary = snapshot.get("players",{})
 	var my_id: String = str(multiplayer.get_unique_id())
 	remote_players.clear()
-	for key in player_states.keys():
-		var state: Dictionary = player_states[key]
-		if str(key) == my_id:
-			var previous_input: Dictionary = player.get("input",{})
-			var previous_reload_timer: float = float(player.get("reload_timer",0.0))
-			player = state.duplicate(true)
+	room_roles = snapshot.get("room_roles",room_roles)
+	match_running = bool(snapshot.get("match_running",match_running))
+	if net_role == "spectator":
+		spectator_players = player_states.duplicate(true)
+		var target_key: String = str(spectator_target_id)
+		if not spectator_players.has(target_key) or float(spectator_players[target_key].get("health",0.0)) <= 0.0:
+			target_key = ""
+			for candidate_key in spectator_players.keys():
+				if float(spectator_players[candidate_key].get("health",0.0)) > 0.0:
+					target_key = str(candidate_key)
+					break
+			if target_key.is_empty() and not spectator_players.is_empty(): target_key = str(spectator_players.keys()[0])
+		if not target_key.is_empty():
+			spectator_target_id = int(target_key)
+			player = spectator_players[target_key].duplicate(true)
 			weapon = int(player.get("weapon",weapon))
-			ammo = player.get("ammo",ammo)
-			reserve_ammo = player.get("reserve",reserve_ammo)
-			reload_timer = float(player.get("reload_timer",reload_timer))
-			var current_input: Dictionary = player.get("input",{})
-			if bool(current_input.get("jump",false)) and not bool(previous_input.get("jump",false)): _play_sfx("jump")
-			if bool(current_input.get("jet",false)) and not bool(previous_input.get("jet",false)): _play_sfx("jetpack")
-			if reload_timer > 0.0 and previous_reload_timer <= 0.0: _play_sfx("reload")
-		else:
-			remote_players[str(key)] = state.duplicate(true)
-	enemies = snapshot.get("enemies",[])
-	bullets = snapshot.get("bullets",[])
+			for key in spectator_players.keys():
+				if str(key) != target_key: remote_players[str(key)] = spectator_players[key].duplicate(true)
+	else:
+		for key in player_states.keys():
+			var state: Dictionary = player_states[key]
+			if str(key) == my_id:
+				var previous_input: Dictionary = player.get("input",{})
+				var previous_reload_timer: float = float(player.get("reload_timer",0.0))
+				player = state.duplicate(true)
+				weapon = int(player.get("weapon",weapon))
+				ammo = player.get("ammo",ammo)
+				reserve_ammo = player.get("reserve",reserve_ammo)
+				reload_timer = float(player.get("reload_timer",reload_timer))
+				var current_input: Dictionary = player.get("input",{})
+				if bool(current_input.get("jump",false)) and not bool(previous_input.get("jump",false)): _play_sfx("jump")
+				if bool(current_input.get("jet",false)) and not bool(previous_input.get("jet",false)): _play_sfx("jetpack")
+				if reload_timer > 0.0 and previous_reload_timer <= 0.0: _play_sfx("reload")
+			else:
+				remote_players[str(key)] = state.duplicate(true)
+	enemies.clear()
+	for enemy_state in snapshot.get("enemies",[]):
+		if enemy_state is Array and enemy_state.size() >= 7:
+			var enemy_flags: int = int(enemy_state[6])
+			enemies.append({"pos":Vector2(enemy_state[0],enemy_state[1]),"dir":float(enemy_state[2]),"health":float(enemy_state[3]),"max_health":float(enemy_state[4]),"variant":int(enemy_state[5]),"advanced":bool(enemy_flags & 1),"muzzle":0.0,"flash":0.0,"boss":bool(enemy_flags & 2)})
+		elif enemy_state is Dictionary: enemies.append(enemy_state)
+	bullets.clear()
+	for bullet_state in snapshot.get("bullets",[]):
+		if bullet_state is Array and bullet_state.size() >= 5:
+			bullets.append({"pos":Vector2(bullet_state[0],bullet_state[1]),"vel":Vector2(bullet_state[2],bullet_state[3]),"friendly":bool(bullet_state[4])})
+		elif bullet_state is Dictionary: bullets.append(bullet_state)
 	network_bullet_count = bullets.size()
-	pickups = snapshot.get("pickups",[])
+	pickups.clear()
+	for pickup_state in snapshot.get("pickups",[]):
+		if pickup_state is Array and pickup_state.size() >= 2:
+			pickups.append({"pos":Vector2(pickup_state[0],pickup_state[1]),"kind":0})
+		elif pickup_state is Dictionary: pickups.append(pickup_state)
 	kills = int(snapshot.get("kills",kills))
 	if kills > old_kills and screen == "playing": _play_sfx("explosion")
 	score = int(snapshot.get("score",score))
@@ -827,11 +1322,11 @@ func _rpc_receive_snapshot(snapshot: Dictionary) -> void:
 		var host_screen: String = str(snapshot.get("screen",screen))
 		if match_mode == "battle_royale" and host_screen in ["victory", "gameover"]:
 			screen = "victory" if battle_royale_winner_id == multiplayer.get_unique_id() else "gameover"
-			_apply_battle_royale_rating(battle_royale_winner_id == multiplayer.get_unique_id())
+			if net_role != "spectator": _apply_battle_royale_rating(battle_royale_winner_id == multiplayer.get_unique_id())
 		else:
 			screen = host_screen
 	if bullets.size() > old_bullet_count and screen == "playing": _play_sfx("shoot")
-	if player.health < old_local_health and player.health > 0.0: _play_sfx("explosion")
+	if net_role != "spectator" and player.health < old_local_health and player.health > 0.0: _play_sfx("explosion")
 
 func _send_network_input_edge_reload() -> void:
 	network_reload_pressed = true
@@ -856,6 +1351,13 @@ func _start_level(index: int) -> void:
 	selected_level = level_index
 	level_elapsed = 0.0
 	victory_elapsed = 0.0
+	finish_time = 0.0
+	shots_fired = 0
+	shots_hit = 0
+	damage_dealt = 0.0
+	damage_taken = 0.0
+	player_deaths = 0
+	player_died = false
 	level_transition_alpha = 0.9
 	player = {"pos":Vector2(120, 535), "vel":Vector2.ZERO, "health":100.0, "fuel":100.0, "grounded":false, "facing":1.0, "invuln":0.0}
 	ammo = [12, 30, 6, 5, 60]
@@ -1064,6 +1566,8 @@ func _update_game(delta: float) -> void:
 						if int(peer_key) == shooter_id or target_state.health <= 0.0 or target_state.invuln > 0.0: continue
 						if b.pos.distance_to(target_state.pos + Vector2(0,-10)) < 24.0:
 							var previous_health: float = float(target_state.health)
+							damage_dealt += minf(float(b.damage),maxf(0.0,previous_health))
+							shots_hit += 1
 							_damage_remote_player(peer_key,float(b.damage))
 							_spawn_hit_sparks(target_state.pos + Vector2(0,-12))
 							b.life = 0
@@ -1074,6 +1578,8 @@ func _update_game(delta: float) -> void:
 					if e.dead: continue
 					var hit_radius: float = 68.0 if bool(e.get("boss", false)) else 36.0
 					if b.pos.distance_to(e.pos + Vector2(0,-12)) < hit_radius:
+						damage_dealt += minf(float(b.damage),maxf(0.0,float(e.health)))
+						shots_hit += 1
 						e.health -= b.damage
 						e.flash = 0.18
 						_spawn_hit_sparks(e.pos + Vector2(0,-13))
@@ -1149,7 +1655,9 @@ func _update_game(delta: float) -> void:
 				screen = "victory"
 				var previous_unlock: int = unlocked_level
 				unlocked_level = maxi(unlocked_level, mini(LEVELS.size() - 1, level_index + 1))
+				profile_stars = maxi(profile_stars,mini(LEVELS.size(),level_index+1))
 				if unlocked_level > previous_unlock: _save_campaign_progress()
+				else: _save_profile()
 
 func _save_campaign_progress() -> void:
 	var profile := ConfigFile.new()
@@ -1309,7 +1817,11 @@ func _spawn_hit_sparks(at: Vector2) -> void:
 
 func _damage_player(amount: float) -> void:
 	if player.invuln > 0: return
+	damage_taken += minf(amount,maxf(0.0,float(player.health)))
 	player.health = maxf(0, player.health - amount)
+	if player.health <= 0.0 and not player_died:
+		player_died = true
+		player_deaths += 1
 	player.invuln = 0.55
 	_play_sfx("explosion")
 	if screen_shake_enabled: shake = 7
@@ -1324,6 +1836,7 @@ func _shoot(keyboard_aim: bool = false) -> void:
 	if screen != "playing" or fire_timer > 0 or reload_timer > 0: return
 	if ammo[weapon] <= 0: _reload(); return
 	if weapon != 0: ammo[weapon] -= 1
+	shots_fired += 1
 	fire_timer = FIRE_DELAYS[weapon]
 	var player_position: Vector2 = player["pos"]
 	var aim: Vector2
@@ -1345,68 +1858,120 @@ func _shoot(keyboard_aim: bool = false) -> void:
 	_play_sfx("shoot")
 	if ammo[weapon] == 0: message_timer = 1.0
 
+func _start_campaign() -> void:
+	selected_level = clampi(unlocked_level,0,LEVELS.size()-1)
+	_start_level(selected_level)
+
+func _notify(text: String) -> void:
+	ui_notice = text
+	ui_notice_timer = 4.0
+
 func _handle_click(point: Vector2) -> void:
 	if screen == "settings":
-		if point.y >= 250 and point.y <= 278 and point.x >= 640 and point.x <= 900:
+		if point.y >= 210 and point.y <= 238 and point.x >= 640 and point.x <= 900:
 			_set_audio_level("music",(point.x-644.0)/252.0)
-		elif point.y >= 320 and point.y <= 348 and point.x >= 640 and point.x <= 900:
+		elif point.y >= 268 and point.y <= 296 and point.x >= 640 and point.x <= 900:
 			_set_audio_level("shooting",(point.x-644.0)/252.0)
-		elif point.y >= 390 and point.y <= 418 and point.x >= 640 and point.x <= 900:
+		elif point.y >= 326 and point.y <= 354 and point.x >= 640 and point.x <= 900:
 			_set_audio_level("explosions",(point.x-644.0)/252.0)
-		elif point.y >= 460 and point.y <= 488 and point.x >= 640 and point.x <= 900:
+		elif point.y >= 384 and point.y <= 412 and point.x >= 640 and point.x <= 900:
 			_set_audio_level("environment",(point.x-644.0)/252.0)
-		elif point.y >= 520 and point.y <= 560:
-			if point.x < 630: audio_muted = not audio_muted
-			else: screen_shake_enabled = not screen_shake_enabled
+		elif point.y >= 448 and point.y <= 490:
+			if point.x >= 320 and point.x <= 620: audio_muted = not audio_muted
+			elif point.x >= 660 and point.x <= 960: screen_shake_enabled = not screen_shake_enabled
 			_save_audio_settings()
-		elif point.y >= 565 and point.y <= 610 and point.x >= 350 and point.x <= 930:
-			touch_controls_preview = not touch_controls_preview
-			show_touch_controls = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() or touch_controls_preview
-		elif point.y >= 615 and point.y <= 655 and point.x >= 420 and point.x <= 860:
+		elif point.y >= 496 and point.y <= 538:
+			if point.x >= 320 and point.x <= 620:
+				_toggle_fullscreen()
+			elif point.x >= 660 and point.x <= 960:
+				touch_controls_preview = not touch_controls_preview
+				show_touch_controls = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() or touch_controls_preview
+				_save_audio_settings()
+		elif point.y >= 612 and point.y <= 650 and point.x >= 445 and point.x <= 835:
+			_save_profile()
 			screen = settings_return_screen
 	elif screen == "menu":
-		if point.y >= 290 and point.y <= 350 and point.x >= 450 and point.x <= 830: screen = "select"
-		elif point.y >= 352 and point.y <= 410 and point.x >= 450 and point.x <= 830: screen = "select"
-		elif point.y >= 412 and point.y <= 470 and point.x >= 450 and point.x <= 830: screen = "lobby"
-		elif point.y >= 472 and point.y <= 530 and point.x >= 450 and point.x <= 830:
+		if _menu_button_rect(0).has_point(point): _start_campaign()
+		elif _menu_button_rect(1).has_point(point):
+			screen = "lobby"
+			lobby_tab = "browse"
+			net_status = "Browse open rooms or create your own."
+			_refresh_room_list()
+		elif _menu_button_rect(2).has_point(point):
 			settings_return_screen = "menu"
 			screen = "settings"
-		elif point.y >= 532 and point.y <= 595 and point.x >= 450 and point.x <= 830: get_tree().quit()
+		elif _menu_button_rect(3).has_point(point): get_tree().quit()
 	elif screen == "lobby":
-		if point.y >= 205 and point.y <= 245 and point.x >= 355 and point.x < 640:
-			if not net_active or net_host:
-				match_mode = "battle_royale" if match_mode == "campaign" else "campaign"
-				net_status = "Private Battle Royale selected." if match_mode == "battle_royale" else "Campaign co-op selected."
-				_broadcast_room_roster()
+		for tab_index in 4:
+			if _lobby_tab_rect(tab_index).has_point(point):
+				lobby_tab = ["browse","host","direct","room"][tab_index]
+				if lobby_tab == "browse": _refresh_room_list()
+				elif lobby_tab == "room" and not net_active: net_status = "Not connected. Create or join a room first."
+				return
+		if lobby_tab == "browse":
+			if point.x >= 845 and point.x <= 1175 and point.y >= 615 and point.y <= 645:
+				_refresh_room_list()
+			elif point.x >= 845 and point.x <= 1175 and point.y >= 570 and point.y <= 608:
+				_join_by_code()
+			elif point.x >= 845 and point.x <= 1175 and point.y >= 470 and point.y <= 512:
+				_join_selected_room()
 			else:
-				net_status = "Only the host can choose the room match mode."
-		elif point.y >= 205 and point.y <= 245 and point.x >= 640 and point.x <= 925:
-			if (not net_active or net_host) and match_mode == "campaign":
-				selected_level = posmod(selected_level + 1, LEVELS.size())
-				net_status = "Co-op mission set to %s." % LEVELS[selected_level].name
-				_broadcast_room_roster()
-			elif net_active and not net_host:
-				net_status = "Only the host can choose the co-op mission."
-		elif point.y >= 535 and point.y <= 590 and point.x >= 355 and point.x <= 625:
-			_host_create_room()
-		elif point.y >= 535 and point.y <= 590 and point.x >= 655 and point.x <= 925:
-			_client_join_room()
-		elif point.y >= 595 and point.y <= 650 and point.x >= 355 and point.x <= 625:
-			if net_host: _host_start_match()
-			else: net_status = "Only the room host can start the match."
-		elif point.y >= 595 and point.y <= 650 and point.x >= 655 and point.x <= 925:
-			_leave_network()
+				for room_index in mini(room_list.size(),5):
+					if _room_card_rect(room_index).has_point(point):
+						selected_room = room_list[room_index]
+						room_list_status = "Selected %s." % str(selected_room.get("name","room"))
+						return
+		elif lobby_tab == "host":
+			if point.x >= 100 and point.x <= 400 and point.y >= 510 and point.y <= 550:
+				if not net_active or net_host:
+					match_mode = "battle_royale" if match_mode == "campaign" else "campaign"
+					net_status = "Private Battle Royale selected." if match_mode == "battle_royale" else "Campaign co-op selected."
+					_broadcast_room_roster()
+					_send_host_heartbeat()
+			elif point.x >= 420 and point.x <= 720 and point.y >= 510 and point.y <= 550:
+				if (not net_active or net_host) and match_mode == "campaign":
+					selected_level = posmod(selected_level + 1, LEVELS.size())
+					net_status = "Co-op mission set to %s." % LEVELS[selected_level].name
+					_broadcast_room_roster()
+					_send_host_heartbeat()
+			elif point.x >= 740 and point.x <= 1040 and point.y >= 510 and point.y <= 552:
+				if not net_host: _host_create_room()
+			elif point.x >= 740 and point.x <= 1040 and point.y >= 562 and point.y <= 600:
+				if net_host: _host_start_match()
+			elif point.x >= 740 and point.x <= 1040 and point.y >= 608 and point.y <= 640:
+				if net_host: _leave_network()
+		elif lobby_tab == "direct":
+			if point.x >= 500 and point.x <= 740 and point.y >= 436 and point.y <= 484:
+				_client_join_room("",-1,"player")
+			elif point.x >= 760 and point.x <= 1000 and point.y >= 436 and point.y <= 484:
+				_client_join_room("",-1,"spectator")
+			elif point.x >= 500 and point.x <= 1000 and point.y >= 506 and point.y <= 546:
+				_leave_network()
+		else:
+			if not net_active:
+				if point.x >= 490 and point.x <= 790 and point.y >= 380 and point.y <= 426:
+					lobby_tab = "browse"
+					_refresh_room_list()
+			elif net_host:
+				if point.x >= 100 and point.x <= 400 and point.y >= 510 and point.y <= 550:
+					match_mode = "battle_royale" if match_mode == "campaign" else "campaign"
+					net_status = "Private Battle Royale selected." if match_mode == "battle_royale" else "Campaign co-op selected."
+					_broadcast_room_roster()
+					_send_host_heartbeat()
+				elif point.x >= 420 and point.x <= 720 and point.y >= 510 and point.y <= 550:
+					if match_mode == "campaign":
+						selected_level = posmod(selected_level + 1, LEVELS.size())
+						net_status = "Co-op mission set to %s." % LEVELS[selected_level].name
+						_broadcast_room_roster()
+						_send_host_heartbeat()
+				elif point.x >= 740 and point.x <= 1040 and point.y >= 510 and point.y <= 552:
+					_host_start_match()
+				elif point.x >= 740 and point.x <= 1040 and point.y >= 562 and point.y <= 600:
+					_leave_network()
+			elif point.x >= 740 and point.x <= 1040 and point.y >= 510 and point.y <= 552:
+				_leave_network()
 	elif screen == "connecting":
-		if point.y >= 540 and point.y <= 610: _leave_network()
-	elif screen == "select":
-		if point.y >= 150 and point.y < 530 and point.x >= 225 and point.x < 1055:
-			var row: int = clampi(floori((point.y-150.0)/77.0),0,4)
-			var column: int = 0 if point.x < 640.0 else 1
-			var index: int = row*2+column
-			if index < LEVELS.size() and index <= unlocked_level: selected_level = index
-		elif point.y > 555 and point.y < 615 and point.x > 360 and point.x < 910:
-			if point.x < 620: _start_level(selected_level)
-			else: screen = "menu"
+		if point.y >= 520 and point.y <= 575 and point.x >= 445 and point.x <= 835: _leave_network()
 	elif screen == "pause":
 		if point.x > 440 and point.x < 840 and point.y > 235 and point.y < 300:
 			if net_active and not net_host and not local_paused:
@@ -1423,39 +1988,40 @@ func _handle_click(point: Vector2) -> void:
 		elif point.x > 440 and point.x < 840 and point.y > 430 and point.y < 500: get_tree().quit()
 	elif screen == "victory":
 		if match_mode == "battle_royale":
-			if point.x > 440 and point.x < 840 and point.y > 310 and point.y < 375:
+			if point.x > 440 and point.x < 840 and point.y > 470 and point.y < 522:
 				if net_active and net_host: _host_start_match()
-				elif net_active: net_status = "Waiting for the host to start the rematch."
-			elif point.x > 440 and point.x < 840 and point.y > 380 and point.y < 450:
+				elif net_active: _notify("Waiting for the host to start the rematch.")
+				else: screen = "menu"
+			elif point.x > 440 and point.x < 840 and point.y > 532 and point.y < 584:
 				if net_active: _leave_network()
 				else: screen = "menu"
 		else:
-			if point.x > 440 and point.x < 840 and point.y > 388 and point.y < 448:
+			if point.x > 440 and point.x < 840 and point.y > 430 and point.y < 482:
 				if net_active and net_host:
 					if level_index < LEVELS.size()-1:
 						selected_level = level_index + 1
 						_host_start_match()
 					else: _leave_network()
-				elif net_active: net_status = "Waiting for the host to advance the co-op campaign."
+				elif net_active: _notify("Waiting for the host to advance the co-op campaign.")
 				elif level_index < LEVELS.size()-1: _start_level(level_index + 1)
 				else: screen = "menu"
-			elif point.x > 440 and point.x < 840 and point.y > 460 and point.y < 520:
+			elif point.x > 440 and point.x < 840 and point.y > 492 and point.y < 544:
 				if net_active and net_host:
 					selected_level = level_index
 					_host_start_match()
-				elif net_active: net_status = "Waiting for the host to replay this mission."
+				elif net_active: _notify("Waiting for the host to replay this mission.")
 				else: _start_level(level_index)
-			elif point.x > 440 and point.x < 840 and point.y > 532 and point.y < 590:
+			elif point.x > 440 and point.x < 840 and point.y > 554 and point.y < 606:
 				if net_active: _leave_network()
 				else: screen = "menu"
 	elif screen == "gameover":
-		if point.x > 440 and point.x < 840 and point.y > 240 and point.y < 305:
+		if point.x > 440 and point.x < 840 and point.y > 470 and point.y < 522:
 			if net_active and net_host:
 				selected_level = level_index
 				_host_start_match()
-			elif net_active: net_status = "Waiting for the host to retry the match."
+			elif net_active: _notify("Waiting for the host to retry the mission.")
 			else: _start_level(level_index)
-		elif point.x > 440 and point.x < 840 and point.y > 310 and point.y < 375:
+		elif point.x > 440 and point.x < 840 and point.y > 532 and point.y < 584:
 			if net_active: _leave_network()
 			else: screen = "menu"
 
@@ -1469,51 +2035,55 @@ func _set_audio_level(category: String, value: float) -> void:
 			audio_player.volume_db = _volume_db(category,-7.0 if sound_name != "jetpack" else -13.0)
 
 func _draw() -> void:
-	var origin: Vector2 = _view_origin()
+	_refresh_ui_metrics()
 	var view: Vector2 = _view_size()
-	draw_rect(Rect2(Vector2.ZERO, view), Color("0b1214"))
+	draw_rect(Rect2(Vector2.ZERO, view), Color("080e10"))
 	if screen in ["playing", "pause", "victory", "gameover"]:
 		draw_rect(Rect2(Vector2.ZERO, view), backdrop_sky)
 		_draw_world()
-		if origin.y > 0.5:
-			draw_rect(Rect2(0.0,origin.y+H,view.x,origin.y), backdrop_ground)
-		draw_set_transform(origin, 0.0, Vector2.ONE)
+		draw_set_transform(ui_offset, 0.0, Vector2(ui_scale,ui_scale))
 		_draw_hud()
 		if screen == "playing" and level_transition_alpha > 0.0:
-			draw_rect(Rect2(-origin,view),Color(0.025,0.035,0.045,level_transition_alpha))
+			draw_rect(Rect2(0,0,W,H),Color(0.025,0.035,0.045,level_transition_alpha))
 		if screen == "pause": _draw_pause_menu()
-		elif screen == "victory":
-			if match_mode == "battle_royale":
-				var center_action: String = ("PLAY AGAIN" if net_host else "WAIT FOR HOST") if net_active else "PLAY AGAIN"
-				_draw_overlay("BATTLE ROYALE CHAMPION", ["LOCAL RATING  %d" % battle_royale_rating, center_action, "LEAVE MATCH"])
-			else:
-				var next_action: String = "WAIT FOR HOST" if net_active and not net_host else ("NEXT LEVEL" if level_index < LEVELS.size()-1 else "CAMPAIGN COMPLETE")
-				var replay_action: String = "WAIT FOR HOST" if net_active and not net_host else "REPLAY LEVEL"
-				_draw_campaign_victory(next_action, replay_action)
-		elif screen == "gameover":
-			if match_mode == "battle_royale":
-				_draw_overlay("ELIMINATED", ["REMATCH" if net_host else "WAIT FOR HOST", "LEAVE MATCH"])
-				draw_string(ui_font,Vector2(460,230),"LOCAL RATING  %d" % battle_royale_rating,HORIZONTAL_ALIGNMENT_CENTER,360,15,Color("d2dbc9"))
-			else: _draw_overlay("SQUAD ELIMINATED", ["RETRY MATCH" if net_active else "RETRY LEVEL", "MAIN MENU"])
-		if screen == "playing" and match_mode == "battle_royale" and player.health <= 0.0:
-			draw_rect(Rect2(388,96,504,42),Color(0.08,0.10,0.12,0.88),true)
-			draw_string(ui_font,Vector2(405,124),"ELIMINATED  •  SPECTATING",HORIZONTAL_ALIGNMENT_CENTER,470,18,Color("ffbb7a"))
+		elif screen == "victory": _draw_finish_screen(true)
+		elif screen == "gameover": _draw_finish_screen(false)
+		if screen == "playing" and (net_role == "spectator" or (match_mode == "battle_royale" and player.health <= 0.0)):
+			_draw_spectator_banner()
+		if ui_notice_timer > 0.0 and not ui_notice.is_empty(): _draw_notice()
 	else:
-		draw_set_transform(origin, 0.0, Vector2.ONE)
+		_draw_app_backdrop()
+		draw_set_transform(ui_offset, 0.0, Vector2(ui_scale,ui_scale))
 		if screen == "menu": _draw_menu()
-		elif screen == "select": _draw_select()
 		elif screen == "lobby": _draw_lobby()
 		elif screen == "connecting": _draw_connecting()
 		elif screen == "settings": _draw_settings()
+		if ui_notice_timer > 0.0 and not ui_notice.is_empty(): _draw_notice()
 	_draw_corner_logo()
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+func _draw_app_backdrop() -> void:
+	var view: Vector2 = _view_size()
+	draw_rect(Rect2(Vector2.ZERO,view),Color("0a1214"))
+	draw_circle(view*Vector2(0.78,0.18),maxf(view.x,view.y)*0.55,Color(0.18,0.29,0.26,0.22))
+	draw_circle(view*Vector2(0.16,0.82),maxf(view.x,view.y)*0.42,Color(0.10,0.18,0.20,0.32))
+	for i in 9:
+		var stripe_x: float = fposmod(float(i)*190.0+menu_time*8.0,view.x+220.0)-110.0
+		draw_line(Vector2(stripe_x,-20),Vector2(stripe_x+180.0,view.y+20),Color(1,1,1,0.018),2.0)
+
+func _draw_notice() -> void:
+	var width: float = clampf(ui_font.get_string_size(ui_notice,HORIZONTAL_ALIGNMENT_LEFT,-1,15).x+48.0,260.0,720.0)
+	var rect := Rect2((W-width)*0.5,H-64.0,width,38.0)
+	draw_rect(rect.grow(2),Color(0,0,0,0.35),true)
+	draw_rect(rect,Color(0.07,0.11,0.12,0.96),true)
+	draw_rect(Rect2(rect.position,Vector2(4,rect.size.y)),Color("e0a64f"),true)
+	draw_string(ui_font,rect.position+Vector2(0,25),ui_notice,HORIZONTAL_ALIGNMENT_CENTER,rect.size.x,15,Color("f2e5c9"))
+
 func _draw_corner_logo() -> void:
 	if corner_logo == null: return
-	# Keep the supplied university badge visible without covering the game HUD.
-	var logo_rect := Rect2(15.0,14.0,54.0,54.0)
-	draw_circle(logo_rect.get_center(),30.0,Color(0.015,0.035,0.035,0.38))
-	draw_texture_rect(corner_logo,logo_rect,false,Color(1.0,1.0,1.0,0.96))
+	var logo_rect := Rect2(16.0,15.0,50.0,50.0)
+	draw_circle(logo_rect.get_center(),27.0,Color(0.015,0.035,0.035,0.34))
+	draw_texture_rect(corner_logo,logo_rect,false,Color(1.0,1.0,1.0,0.92))
 
 func _draw_pause_menu() -> void:
 	var host_has_paused: bool = net_active and not net_host and not local_paused
@@ -1524,50 +2094,69 @@ func _draw_pause_menu() -> void:
 	_button(Rect2(445,365,390,52), "LEAVE ROOM" if net_active else "MAIN MENU", false)
 	_button(Rect2(445,430,390,52), "QUIT GAME", false)
 
-func _draw_campaign_victory(next_action: String, replay_action: String) -> void:
-	# A full-screen veil keeps the report legible while leaving the mission visible.
-	var origin: Vector2 = _view_origin()
-	var view: Vector2 = _view_size()
-	draw_rect(Rect2(-origin,view), Color(0.025,0.045,0.052,0.78), true)
-	# Light confetti and a warm top glow add a small celebration without obscuring controls.
-	for i in 30:
-		var confetti_x: float = fposmod(float(i)*137.0+sin(victory_elapsed*1.7+float(i))*24.0, view.x)
-		var confetti_y: float = fposmod(float(i)*83.0+victory_elapsed*(28.0+float(i%4)*7.0), view.y+20.0)-10.0
-		var confetti_color: Color = [Color("f0b94f"),Color("78d4bd"),Color("e97e5e"),Color("d9e6d4")][i%4]
-		draw_set_transform(Vector2(confetti_x,confetti_y), sin(victory_elapsed*2.0+float(i))*0.25, Vector2.ONE)
-		draw_rect(Rect2(-3,-7,6,14), Color(confetti_color.r,confetti_color.g,confetti_color.b,0.58), true)
-	draw_set_transform(origin,0.0,Vector2.ONE)
-	var card := Rect2(330,54,620,610)
-	draw_rect(card.grow(12), Color(0.0,0.0,0.0,0.32), true)
-	draw_rect(card, Color("111c20"), true)
-	draw_rect(card, Color("5d756c"), false, 2.0)
-	draw_rect(Rect2(card.position.x,card.position.y,card.size.x,7), Color("e9ae4e"), true)
-	draw_rect(Rect2(card.position.x+18,card.position.y+18,card.size.x-36,card.size.y-36), Color(0.07,0.11,0.12,0.74), false, 1.0)
-	draw_string(ui_font,Vector2(380,105),"MISSION REPORT     /     %02d OF %02d" % [level_index+1,LEVELS.size()],HORIZONTAL_ALIGNMENT_CENTER,520,13,Color("9eafa5"))
-	draw_string(ui_font,Vector2(360,157),"MISSION COMPLETE",HORIZONTAL_ALIGNMENT_CENTER,560,42,Color("f7e6c2"))
-	draw_string(ui_font,Vector2(370,188),LEVELS[level_index].name,HORIZONTAL_ALIGNMENT_CENTER,540,17,Color("d5a954"))
-	var medal_count: int = 1 + int(score >= 650) + int(score >= 1400)
-	var medal_word: String = "ELITE PERFORMANCE" if medal_count == 3 else ("MISSION DISTINCTION" if medal_count == 2 else "MISSION CLEARED")
-	draw_string(ui_font,Vector2(440,222),medal_word,HORIZONTAL_ALIGNMENT_CENTER,400,13,Color("b8c9bd"))
-	for i in 3:
-		var medal_color: Color = Color("ffc64e") if i < medal_count else Color("53615e")
-		if i < medal_count:
-			draw_circle(Vector2(580.0+float(i)*60.0,254.0),25.0,Color(1.0,0.73,0.25,0.09))
-		_draw_star(Vector2(580.0+float(i)*60.0,254.0),20.0,9.0,medal_color)
-	# Three compact stat tiles give the score and mission pace clear hierarchy.
-	var stat_x := [378.0,561.0,744.0]
-	var stat_labels := ["TOTAL SCORE","HOSTILES CLEARED","MISSION TIME"]
-	var stat_values := ["%05d" % score,"%02d / %02d" % [kills,level_enemy_total],_format_elapsed(level_elapsed)]
-	for i in 3:
-		var tile := Rect2(stat_x[i],278,158,82)
+func _draw_finish_screen(victory: bool) -> void:
+	var battle_royale: bool = match_mode == "battle_royale"
+	var title: String = "MISSION COMPLETE" if victory and not battle_royale else ("BATTLE ROYALE CHAMPION" if victory else ("ELIMINATED" if battle_royale else "MISSION FAILED"))
+	var accent: Color = Color("e9b24f") if victory else Color("e2675a")
+	draw_rect(Rect2(0,0,W,H),Color(0.02,0.035,0.042,0.82),true)
+	if victory:
+		for i in 34:
+			var confetti_x: float = fposmod(float(i)*139.0+sin(finish_time*1.5+float(i))*22.0,W)
+			var confetti_y: float = fposmod(float(i)*79.0+finish_time*(26.0+float(i%5)*6.0),H+20.0)-10.0
+			var confetti_color: Color = [Color("f0b94f"),Color("78d4bd"),Color("e97e5e"),Color("d9e6d4")][i%4]
+			draw_set_transform(Vector2(confetti_x,confetti_y),sin(finish_time*2.0+float(i))*0.3,Vector2.ONE)
+			draw_rect(Rect2(-3,-7,6,14),Color(confetti_color.r,confetti_color.g,confetti_color.b,0.52),true)
+		draw_set_transform(ui_offset,0.0,Vector2(ui_scale,ui_scale))
+	else:
+		draw_circle(Vector2(W*0.5,H*0.45),430.0,Color(0.38,0.10,0.08,0.12))
+	var card := Rect2(330,42,620,646)
+	draw_rect(card.grow(14),Color(0,0,0,0.34),true)
+	draw_rect(card,Color("111c20"),true)
+	draw_rect(card,Color("52665f"),false,1.0)
+	draw_rect(Rect2(card.position,Vector2(card.size.x,7)),accent,true)
+	draw_rect(Rect2(card.position+Vector2(18,18),card.size-Vector2(36,36)),Color(0.07,0.11,0.12,0.72),false,1.0)
+	draw_string(ui_font,Vector2(360,96),("BATTLE ROYALE REPORT" if battle_royale else "MISSION REPORT  /  %02d OF %02d" % [level_index+1,LEVELS.size()]),HORIZONTAL_ALIGNMENT_CENTER,560,13,Color("9eafa5"))
+	draw_string(ui_font,Vector2(350,143),title,HORIZONTAL_ALIGNMENT_CENTER,580,36,Color("f7e6c2"))
+	draw_string(ui_font,Vector2(370,172),("WARZONE ARENA" if battle_royale else LEVELS[level_index].name),HORIZONTAL_ALIGNMENT_CENTER,540,16,accent)
+	var stars: int = 0
+	if not battle_royale:
+		stars = 1 + int(score >= 650) + int(score >= 1400)
+		if not victory: stars = 0
+	var medal_word: String = "ELITE PERFORMANCE" if stars == 3 else ("MISSION DISTINCTION" if stars == 2 else ("MISSION CLEARED" if victory else "SQUAD LOST"))
+	draw_string(ui_font,Vector2(440,204),medal_word,HORIZONTAL_ALIGNMENT_CENTER,400,13,Color("b8c9bd"))
+	if not battle_royale:
+		for i in 3:
+			var medal_color: Color = Color("ffc64e") if i < stars else Color("46524f")
+			if i < stars: draw_circle(Vector2(580.0+float(i)*60.0,236.0),24.0,Color(1.0,0.73,0.25,0.09))
+			_draw_star(Vector2(580.0+float(i)*60.0,236.0),19.0,8.5,medal_color)
+	else:
+		draw_string(ui_font,Vector2(440,232),"LOCAL RATING  %d" % battle_royale_rating,HORIZONTAL_ALIGNMENT_CENTER,400,18,Color("f0d291"))
+	var accuracy: float = (float(shots_hit)/float(maxi(1,shots_fired)))*100.0
+	var stat_labels: Array[String] = ["SCORE","ELIMINATIONS","MISSION TIME","ACCURACY","DAMAGE DEALT","DEATHS"]
+	var stat_values: Array[String] = ["%05d" % score,"%02d" % kills,_format_elapsed(level_elapsed),"%d%%" % int(accuracy),"%d" % int(damage_dealt),"%d" % player_deaths]
+	if battle_royale:
+		stat_labels = ["PLACEMENT","ELIMINATIONS","SURVIVAL TIME","ACCURACY","DAMAGE DEALT","RATING"]
+		stat_values = [("#1" if victory else "OUT"),"%02d" % kills,_format_elapsed(level_elapsed),"%d%%" % int(accuracy),"%d" % int(damage_dealt),"%d" % battle_royale_rating]
+	var stat_x := [374.0,557.0,740.0]
+	for i in 6:
+		var column: int = i%3
+		var row: int = floori(float(i)/3.0)
+		var tile := Rect2(stat_x[column],258.0+float(row)*82.0,162,74)
 		draw_rect(tile,Color("202d30"),true)
 		draw_rect(tile,Color("53625e"),false,1.0)
-		draw_string(ui_font,Vector2(tile.position.x+6,302),stat_labels[i],HORIZONTAL_ALIGNMENT_CENTER,146,10,Color("9faf9f"))
-		draw_string(ui_font,Vector2(tile.position.x+6,342),stat_values[i],HORIZONTAL_ALIGNMENT_CENTER,146,24,Color("f1e4c6"))
-	draw_string(ui_font,Vector2(390,381),"NEXT OPERATION  /  %s" % (LEVELS[level_index+1].name if level_index < LEVELS.size()-1 else "CAMPAIGN COMPLETE"),HORIZONTAL_ALIGNMENT_CENTER,500,12,Color("a9b9ad"))
-	_button(Rect2(445,393,390,52),next_action,true)
-	_button(Rect2(445,465,390,52),replay_action,false)
-	_button(Rect2(445,537,390,52),"MAIN MENU",false)
+		draw_string(ui_font,Vector2(tile.position.x+5,tile.position.y+23),stat_labels[i],HORIZONTAL_ALIGNMENT_CENTER,152,10,Color("9faf9f"))
+		draw_string(ui_font,Vector2(tile.position.x+5,tile.position.y+59),stat_values[i],HORIZONTAL_ALIGNMENT_CENTER,152,22,Color("f1e4c6"))
+	if battle_royale:
+		_button(Rect2(445,470,390,52),"REMATCH" if (not net_active or net_host) else "WAITING FOR HOST",not net_active or net_host)
+		_button(Rect2(445,532,390,52),"LEAVE MATCH",false)
+	else:
+		var next_action: String = "WAIT FOR HOST" if net_active and not net_host else ("NEXT MISSION" if level_index < LEVELS.size()-1 else "RETURN TO MENU")
+		var replay_action: String = "WAIT FOR HOST" if net_active and not net_host else "REPLAY MISSION"
+		var next_y: float = 432.0 if victory else 470.0
+		_button(Rect2(445,next_y,390,52),next_action if victory else ("RETRY MISSION" if (not net_active or net_host) else "WAIT FOR HOST"),true)
+		if victory: _button(Rect2(445,492,390,52),replay_action,false)
+		_button(Rect2(445,554 if victory else 532,390,52),"MAIN MENU" if not net_active else "LEAVE ROOM",false)
+	draw_string(ui_font,Vector2(390,665),"SHOTS %d  •  HITS %d  •  DAMAGE TAKEN %d" % [shots_fired,shots_hit,int(damage_taken)],HORIZONTAL_ALIGNMENT_CENTER,500,11,Color("8fa198"))
 
 func _draw_star(center: Vector2, outer_radius: float, inner_radius: float, color: Color) -> void:
 	var points := PackedVector2Array()
@@ -2308,35 +2897,61 @@ func _draw_enemy_character(pos: Vector2, facing: float, hp: float, variant: int,
 		draw_rect(Rect2(center.x-16*size,center.y-42*size,32*size*clampf(hp,0.0,1.0),3*size),Color("72e28b") if hp > 0.35 else Color("f06b58"))
 
 func _draw_hud() -> void:
-	var origin: Vector2 = _view_origin()
-	draw_rect(Rect2(-origin.x,0,_view_size().x,83), Color(0.08,0.11,0.12,0.82))
-	draw_string(ui_font, Vector2(82,29), "BATTLE RUSH  /  %s" % LEVELS[level_index].name, HORIZONTAL_ALIGNMENT_LEFT, 285, 15, Color("f5e4bd"))
+	draw_rect(Rect2(0,0,W,86),Color(0.045,0.075,0.082,0.90),true)
+	draw_rect(Rect2(0,84,W,2),Color(0.22,0.31,0.28,0.65),true)
+	var mission_name: String = "WARZONE ARENA" if match_mode == "battle_royale" else LEVELS[level_index].name
+	draw_string(ui_font,Vector2(82,27),"BATTLE RUSH  /  %s" % mission_name,HORIZONTAL_ALIGNMENT_LEFT,320,15,Color("f5e4bd"))
 	var objective_text: String
-	if match_mode == "battle_royale":
+	if net_role == "spectator":
+		objective_text = "SPECTATING  •  %s" % str(player.get("name","RANGER")).to_upper()
+	elif match_mode == "battle_royale":
 		objective_text = "LAST SOLDIER STANDING  •  %02d ALIVE" % _battle_royale_alive_count()
 	elif extraction_open:
 		objective_text = "REACH THE EXTRACTION BEACON"
 	else:
 		objective_text = "ELIMINATE HOSTILES  %02d / %02d" % [kills, level_enemy_total]
-	draw_string(ui_font, Vector2(82,58), objective_text, HORIZONTAL_ALIGNMENT_LEFT, 285, 12, Color("b4c5bd"))
-	_draw_bar(Vector2(380,24), 185, 16, player.health/100, Color("da574e"), "HEALTH")
-	_draw_bar(Vector2(610,24), 170, 16, player.fuel/100, Color("e7b849"), "JETPACK")
-	draw_string(ui_font, Vector2(830,31), "ELIMS  %02d" % kills if match_mode == "battle_royale" else "KILLS  %02d / %02d" % [kills, level_enemy_total], HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color("ecdfc4"))
-	draw_string(ui_font, Vector2(830,58), "RATING  %d" % battle_royale_rating if match_mode == "battle_royale" else "SCORE  %05d" % score, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("b4c5bd"))
-	var weapon_card: Rect2 = Rect2(1024,10,174,62)
-	draw_rect(weapon_card,Color("182226",0.92),true)
+	draw_string(ui_font,Vector2(82,54),objective_text,HORIZONTAL_ALIGNMENT_LEFT,320,12,Color("b4c5bd"))
+	draw_string(ui_font,Vector2(82,73),("ONLINE  /  %s" % ("HOST" if net_host else "CLIENT")) if net_active else "SOLO OPERATION",HORIZONTAL_ALIGNMENT_LEFT,320,10,Color("7f968b"))
+	_draw_bar(Vector2(410,22),185,16,player.health/100,Color("da574e"),"HEALTH")
+	_draw_bar(Vector2(410,58),170,14,player.fuel/100,Color("e7b849"),"JETPACK")
+	draw_string(ui_font,Vector2(620,31),"KILLS  %02d / %02d" % [kills,level_enemy_total],HORIZONTAL_ALIGNMENT_LEFT,160,14,Color("ecdfc4"))
+	draw_string(ui_font,Vector2(620,55),"SCORE  %05d" % score,HORIZONTAL_ALIGNMENT_LEFT,160,12,Color("b4c5bd"))
+	draw_string(ui_font,Vector2(620,74),"TIME  %s" % _format_elapsed(level_elapsed),HORIZONTAL_ALIGNMENT_LEFT,160,11,Color("8fa49a"))
+	var weapon_card: Rect2 = Rect2(1010,10,182,64)
+	draw_rect(weapon_card,Color("182226",0.96),true)
 	draw_rect(weapon_card,Color("d5a54e"),false,2)
-	draw_rect(Rect2(1033,19,26,26),Color("373f3c"),true)
-	draw_string(ui_font,Vector2(1038,39),"%d" % (weapon+1),HORIZONTAL_ALIGNMENT_LEFT,-1,17,Color("f4dbab"))
-	draw_string(ui_font, Vector2(1067,31), WEAPON_NAMES[weapon], HORIZONTAL_ALIGNMENT_LEFT, 120, 15, Color("f6d070"))
-	draw_string(ui_font, Vector2(1067,55), ("RELOADING..." if reload_timer > 0 else ("AMMO  ∞" if weapon == 0 else "AMMO  %s / %s" % [ammo[weapon], reserve_ammo[weapon]])), HORIZONTAL_ALIGNMENT_LEFT, 120, 14, Color("ecdfc4"))
-	draw_rect(Rect2(1204,12,64,58),Color("273437"),true)
-	draw_rect(Rect2(1204,12,64,58),Color("9aa99f"),false,2)
-	draw_string(ui_font,Vector2(1219,48),"Ⅱ",HORIZONTAL_ALIGNMENT_LEFT,-1,24,Color("fff1d2"))
+	draw_rect(Rect2(1019,19,28,28),Color("373f3c"),true)
+	draw_string(ui_font,Vector2(1025,41),"%d" % (weapon+1),HORIZONTAL_ALIGNMENT_LEFT,-1,18,Color("f4dbab"))
+	draw_string(ui_font,Vector2(1055,31),WEAPON_NAMES[weapon],HORIZONTAL_ALIGNMENT_LEFT,130,14,Color("f6d070"))
+	draw_string(ui_font,Vector2(1055,56),("RELOADING..." if reload_timer > 0 else ("AMMO  ∞" if weapon == 0 else "AMMO  %s / %s" % [ammo[weapon], reserve_ammo[weapon]])),HORIZONTAL_ALIGNMENT_LEFT,130,13,Color("ecdfc4"))
+	draw_rect(Rect2(1202,10,66,64),Color("273437"),true)
+	draw_rect(Rect2(1202,10,66,64),Color("9aa99f"),false,2)
+	draw_string(ui_font,Vector2(1217,48),"Ⅱ",HORIZONTAL_ALIGNMENT_LEFT,-1,25,Color("fff1d2"))
+	if match_mode == "campaign" and net_active and room_players.size() > 1:
+		var squad_rect := Rect2(1010,84,258,22+float(mini(room_players.size(),5))*18)
+		draw_rect(squad_rect,Color(0.04,0.07,0.08,0.82),true)
+		draw_string(ui_font,squad_rect.position+Vector2(10,17),"SQUAD",HORIZONTAL_ALIGNMENT_LEFT,80,10,Color("d7b86b"))
+		var row: int = 0
+		for key in room_players.keys():
+			if row >= 5: break
+			var marker: String = "  • HOST" if str(key) == "1" else ""
+			draw_string(ui_font,squad_rect.position+Vector2(64,17+float(row)*18),"%s%s" % [str(room_players[key]),marker],HORIZONTAL_ALIGNMENT_LEFT,180,10,Color("c6d2ca"))
+			row += 1
 	if show_touch_controls:
 		_draw_touch_controls()
 	else:
 		_draw_weapon_slots()
+		draw_string(ui_font,Vector2(20,H-18),"A/D  MOVE    SPACE  JUMP    SHIFT  JET    LMB  FIRE    R  RELOAD    ESC  PAUSE",HORIZONTAL_ALIGNMENT_LEFT,760,10,Color(0.78,0.84,0.80,0.72))
+	if player.health <= 30.0:
+		var pulse: float = 0.5+0.5*sin(menu_time*7.0)
+		draw_rect(Rect2(0,0,W,H),Color(0.55,0.04,0.03,0.06+0.05*pulse),true)
+
+func _draw_spectator_banner() -> void:
+	var banner := Rect2(388,96,504,42)
+	draw_rect(banner,Color(0.06,0.09,0.11,0.92),true)
+	draw_rect(Rect2(banner.position,Vector2(4,banner.size.y)),Color("ffbb7a"),true)
+	var label: String = "SPECTATING  •  %s  •  ESC FOR MENU" % str(player.get("name","RANGER")).to_upper() if net_role == "spectator" else "ELIMINATED  •  SPECTATING  •  ESC FOR MENU"
+	draw_string(ui_font,Vector2(405,123),label,HORIZONTAL_ALIGNMENT_CENTER,470,14,Color("ffcf9c"))
 
 func _draw_weapon_slots() -> void:
 	var short_names: Array[String] = ["PISTOL","RIFLE","SHOTGUN","SNIPER","MACHINE"]
@@ -2383,11 +2998,9 @@ func _draw_bar(pos: Vector2, width: float, height: float, value: float, color: C
 		draw_rect(Rect2(pos.x+2,pos.y+2,fill_width,2), color.lightened(0.28), true)
 
 func _panel(title: String) -> void:
-	var origin: Vector2 = _view_origin()
-	draw_rect(Rect2(-origin,_view_size()), Color(0.04,0.06,0.08,0.65))
-	draw_rect(Rect2(340,120,600,490), Color("182226"))
-	draw_rect(Rect2(340,120,600,5), Color("e0a64f"))
-	draw_string(ui_font, Vector2(360,190), title, HORIZONTAL_ALIGNMENT_CENTER, 560, 34, Color("f4dbab"))
+	draw_rect(Rect2(0,0,W,H),Color(0.02,0.04,0.05,0.72),true)
+	_draw_panel_rect(Rect2(340,120,600,490))
+	draw_string(ui_font,Vector2(360,192),title,HORIZONTAL_ALIGNMENT_CENTER,560,32,Color("f4dbab"))
 
 func _draw_overlay(title: String, options: Array) -> void:
 	_panel(title)
@@ -2404,84 +3017,113 @@ func _format_elapsed(seconds: float) -> String:
 	var total_seconds: int = maxi(0,int(seconds))
 	return "%02d:%02d" % [floori(float(total_seconds)/60.0),total_seconds%60]
 
+func _menu_button_rect(index: int) -> Rect2:
+	return Rect2(700.0,232.0+float(index)*68.0,480.0,54.0)
+
 func _draw_menu() -> void:
 	_draw_title_background()
-	draw_string(ui_font, Vector2(0,165), "BATTLE", HORIZONTAL_ALIGNMENT_CENTER, W, 68, Color("f5e1b5"))
-	draw_string(ui_font, Vector2(0,225), "RUSH", HORIZONTAL_ALIGNMENT_CENTER, W, 58, Color("e5a649"))
-	draw_string(ui_font, Vector2(0,258), "TACTICAL CARTOON COMBAT  /  SOLO + ONLINE CO-OP", HORIZONTAL_ALIGNMENT_CENTER, W, 15, Color("c1cdc0"))
-	_button(Rect2(465,288,350,52), "CAMPAIGN", true)
-	_button(Rect2(465,349,350,52), "LEVEL SELECT", false)
-	_button(Rect2(465,410,350,52), "MULTIPLAYER / BATTLE ROYALE", false)
-	_button(Rect2(465,471,350,52), "SOUND & GAME SETTINGS", false)
-	_button(Rect2(465,532,350,52), "QUIT GAME", false)
-	draw_string(ui_font, Vector2(0,665), "A ORIGINAL SIDE-SCROLLING SHOOTER  •  TEN MISSIONS", HORIZONTAL_ALIGNMENT_CENTER, W, 14, Color("b4c0b8"))
+	draw_string(ui_font,Vector2(72,106),"BATTLE",HORIZONTAL_ALIGNMENT_LEFT,-1,62,Color("f7e7c6"))
+	draw_string(ui_font,Vector2(72,168),"RUSH",HORIZONTAL_ALIGNMENT_LEFT,-1,54,Color("e7ab4c"))
+	draw_string(ui_font,Vector2(76,198),"RANGER OPERATIONS  /  TACTICAL CARTOON COMBAT",HORIZONTAL_ALIGNMENT_LEFT,-1,14,Color("b9c9bf"))
+	var hero := Rect2(72,226,550,324)
+	var hero_texture: Texture2D = load(MISSION_BACKDROPS[clampi(unlocked_level,0,LEVELS.size()-1)]) as Texture2D
+	draw_rect(hero.grow(7),Color(0,0,0,0.30),true)
+	draw_rect(hero,Color("101a1d"),true)
+	if hero_texture != null:
+		draw_texture_rect(hero_texture,hero,false)
+		draw_rect(hero,Color(0.03,0.06,0.07,0.58),true)
+	draw_rect(hero,Color("52665f"),false,1.0)
+	draw_rect(Rect2(hero.position,Vector2(6,hero.size.y)),Color("e0a64f"),true)
+	draw_string(ui_font,hero.position+Vector2(24,32),"NEXT OPERATION  /  %02d OF %02d" % [unlocked_level+1,LEVELS.size()],HORIZONTAL_ALIGNMENT_LEFT,400,12,Color("b8c9bd"))
+	draw_string(ui_font,hero.position+Vector2(24,66),LEVELS[unlocked_level].name,HORIZONTAL_ALIGNMENT_LEFT,500,24,Color("f6e4bf"))
+	draw_string(ui_font,hero.position+Vector2(24,94),LEVELS[unlocked_level].objective,HORIZONTAL_ALIGNMENT_LEFT,500,13,Color("d8b56d"))
+	draw_string(ui_font,hero.position+Vector2(24,122),LEVELS[unlocked_level].description,HORIZONTAL_ALIGNMENT_LEFT,500,13,Color("c0cec4"))
+	var cleared_stars: int = mini(profile_stars,LEVELS.size())
+	draw_string(ui_font,hero.position+Vector2(24,290),"CAMPAIGN PROGRESS  %02d / %02d MISSIONS" % [mini(unlocked_level+1,LEVELS.size()),LEVELS.size()],HORIZONTAL_ALIGNMENT_LEFT,420,12,Color("d4dfd5"))
+	draw_rect(Rect2(hero.position.x+24,hero.position.y+300,hero.size.x-48,7),Color("26312f"),true)
+	draw_rect(Rect2(hero.position.x+24,hero.position.y+300,(hero.size.x-48)*clampf(float(unlocked_level+1)/float(LEVELS.size()),0.0,1.0),7),Color("d6a64d"),true)
+	var panel := Rect2(670,150,540,500)
+	_draw_panel_rect(panel,Color("e0a64f"))
+	draw_string(ui_font,Vector2(panel.position.x+28,panel.position.y+43),"OPERATIONS",HORIZONTAL_ALIGNMENT_LEFT,300,22,Color("f4dfb6"))
+	draw_string(ui_font,Vector2(panel.position.x+28,panel.position.y+68),"SELECT A DEPLOYMENT CHANNEL",HORIZONTAL_ALIGNMENT_LEFT,420,11,Color("91a59a"))
+	_button(_menu_button_rect(0),"CAMPAIGN  /  MISSION %02d" % (unlocked_level+1),true)
+	_button(_menu_button_rect(1),"ONLINE OPERATIONS",false)
+	_button(_menu_button_rect(2),"SETTINGS & PROFILE",false)
+	_button(_menu_button_rect(3),"QUIT GAME",false)
+	draw_string(ui_font,Vector2(700,590),"CALLSIGN  /  %s" % _callsign(),HORIZONTAL_ALIGNMENT_LEFT,300,13,Color("d7e2d8"))
+	draw_string(ui_font,Vector2(700,612),"RANK  /  %s     STARS  /  %02d" % [("VETERAN" if unlocked_level >= 6 else "FIELD RANGER"),cleared_stars],HORIZONTAL_ALIGNMENT_LEFT,480,12,Color("a8bbb0"))
+	draw_string(ui_font,Vector2(72,688),"BUILD 2.0  •  SOLO CAMPAIGN  •  ONLINE CO-OP  •  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,650,11,Color("9bada2"))
+	draw_string(ui_font,Vector2(1000,688),"F11  FULLSCREEN",HORIZONTAL_ALIGNMENT_RIGHT,200,10,Color("7f9389"))
 
 func _draw_title_background() -> void:
-	var origin: Vector2 = _view_origin()
-	var view: Vector2 = _view_size()
-	draw_rect(Rect2(-origin,view), Color("647c76"))
-	var title_ridge := PackedVector2Array([Vector2(-80,590),Vector2(-40,510),Vector2(60,470),Vector2(135,489),Vector2(240,430),Vector2(312,466),Vector2(388,450),Vector2(475,500),Vector2(560,465),Vector2(655,420),Vector2(745,456),Vector2(840,470),Vector2(930,425),Vector2(1020,468),Vector2(1105,440),Vector2(1210,488),Vector2(1350,450),Vector2(1410,590)])
-	title_ridge.append(Vector2(1410,660)); title_ridge.append(Vector2(-80,660))
-	var title_ridge_outline := PackedVector2Array(title_ridge.slice(0,17))
-	var tile_count: int = int(ceil(view.x / W)) + 2
-	for tile_index in range(-tile_count,tile_count+1):
-		var tile_offset := Vector2(float(tile_index)*W,0.0)
-		var tile_ridge := PackedVector2Array()
-		for point in title_ridge:
-			tile_ridge.append(point+tile_offset)
-		draw_colored_polygon(tile_ridge,Color("405b55"))
-		var tile_outline := PackedVector2Array()
-		for point in title_ridge_outline:
-			tile_outline.append(point+tile_offset)
-		draw_polyline(tile_outline,Color("526d5a"),4.0,true)
-	for tile_index in range(-tile_count,tile_count+1):
-		var base_x: float = float(tile_index)*W
-		for i in 22:
-			var shrub_x: float = base_x+float(i)*67.0-20.0
-			var shrub_y: float = 490.0+sin(float(i)*2.1)*24.0
-			draw_circle(Vector2(shrub_x,shrub_y),9.0+fposmod(float(i*3),7.0),Color("4a654d"))
-	draw_rect(Rect2(-origin.x,590,view.x,view.y-590), Color("373f3b"))
-	for i in 4: _draw_soldier(Vector2(420+i*150,565), 1, i%2==1, false, 1)
+	for band in 12:
+		var t: float = float(band)/11.0
+		var color: Color = Color("243f3e").lerp(Color("6f8b80"),t)
+		draw_rect(Rect2(0,float(band)*50.0,W,50.0),color,true)
+	var sun_center := Vector2(1010,132)
+	draw_circle(sun_center,92.0,Color(0.96,0.74,0.38,0.08))
+	draw_circle(sun_center,58.0,Color(0.98,0.80,0.45,0.16))
+	draw_circle(sun_center,34.0,Color("f2c66b"))
+	for cloud_index in 5:
+		var cloud_x: float = fposmod(float(cloud_index)*310.0+menu_time*(4.0+float(cloud_index)),W+320.0)-160.0
+		var cloud_y: float = 92.0+float(cloud_index%3)*38.0
+		draw_circle(Vector2(cloud_x,cloud_y),28.0,Color(0.88,0.93,0.88,0.10))
+		draw_circle(Vector2(cloud_x+34,cloud_y+4),22.0,Color(0.88,0.93,0.88,0.09))
+		draw_circle(Vector2(cloud_x-30,cloud_y+6),18.0,Color(0.88,0.93,0.88,0.08))
+	var far_ridge := PackedVector2Array([Vector2(-20,470),Vector2(90,390),Vector2(170,430),Vector2(290,330),Vector2(390,408),Vector2(500,350),Vector2(610,420),Vector2(730,320),Vector2(850,402),Vector2(960,345),Vector2(1090,420),Vector2(1200,360),Vector2(1310,440),Vector2(1310,620),Vector2(-20,620)])
+	draw_colored_polygon(far_ridge,Color("38534e"))
+	var near_ridge := PackedVector2Array([Vector2(-20,560),Vector2(80,500),Vector2(190,530),Vector2(310,470),Vector2(440,530),Vector2(570,486),Vector2(700,548),Vector2(830,500),Vector2(970,552),Vector2(1110,505),Vector2(1230,550),Vector2(1310,520),Vector2(1310,660),Vector2(-20,660)])
+	draw_colored_polygon(near_ridge,Color("2c443f"))
+	draw_rect(Rect2(0,596,W,124),Color("263a35"),true)
+	for i in 24:
+		var shrub_x: float = float(i)*58.0-16.0
+		var shrub_y: float = 590.0+sin(float(i)*2.1)*18.0
+		draw_circle(Vector2(shrub_x,shrub_y),8.0+fposmod(float(i*3),6.0),Color("405c4c"))
+	for i in 4: _draw_soldier(Vector2(440+i*138,566),1,i%2==1,false,1)
+	draw_rect(Rect2(0,0,W,H),Color(0.02,0.04,0.045,0.10),true)
 
-func _draw_select() -> void:
-	_draw_title_background()
-	draw_string(ui_font, Vector2(0,105), "SELECT MISSION  /  %02d AVAILABLE" % LEVELS.size(), HORIZONTAL_ALIGNMENT_CENTER, W, 32, Color("f4dbab"))
-	for i in LEVELS.size():
-		var row: int = floori(float(i)/2.0)
-		var column: int = i%2
-		var rect := Rect2(225+column*425, 150+row*77, 405, 66)
-		var unlocked := i <= unlocked_level
-		var active := i == selected_level
-		draw_rect(rect, Color("263238") if unlocked else Color("1b2123"), true)
-		draw_rect(Rect2(rect.position.x,rect.position.y,5,rect.size.y), LEVELS[i].accent if unlocked else Color("54595a"), true)
-		var preview_texture: Texture2D = load(MISSION_BACKDROPS[i]) as Texture2D
-		if preview_texture != null: draw_texture_rect(preview_texture,Rect2(rect.position.x+10,rect.position.y+8,82,50),false)
-		draw_rect(Rect2(rect.position.x+10,rect.position.y+8,82,50),Color("101719",0.20),true)
-		draw_string(ui_font, Vector2(rect.position.x+103,rect.position.y+25), LEVELS[i].name, HORIZONTAL_ALIGNMENT_LEFT, 235, 12, Color("f0e6d0") if unlocked else Color("979b98"))
-		draw_string(ui_font, Vector2(rect.position.x+103,rect.position.y+48), LEVELS[i].description, HORIZONTAL_ALIGNMENT_LEFT, 270, 10, Color("bdc8be"))
-		draw_string(ui_font, Vector2(rect.end.x-54,rect.position.y+25), "READY" if unlocked else "LOCKED", HORIZONTAL_ALIGNMENT_RIGHT, 48, 9, Color("b7c489") if unlocked else Color("888c89"))
-		if active: draw_rect(rect.grow(2), Color("e6b24f"), false, 2)
-	_button(Rect2(365, 555, 255, 54), "DEPLOY MISSION %02d" % (selected_level+1), true)
-	_button(Rect2(650, 555, 255, 54), "BACK", false)
+func _draw_panel_rect(rect: Rect2, accent: Color = Color("e0a64f")) -> void:
+	draw_rect(rect.grow(9),Color(0,0,0,0.34),true)
+	draw_rect(rect,Color("101b1e"),true)
+	draw_rect(rect,Color("42534e"),false,1.0)
+	draw_rect(Rect2(rect.position,Vector2(rect.size.x,4)),accent,true)
+	var bracket: float = 18.0
+	var bracket_color: Color = Color(accent.r,accent.g,accent.b,0.55)
+	draw_line(rect.position+Vector2(10,10),rect.position+Vector2(10+bracket,10),bracket_color,2)
+	draw_line(rect.position+Vector2(10,10),rect.position+Vector2(10,10+bracket),bracket_color,2)
+	draw_line(Vector2(rect.end.x-10,rect.position.y+10),Vector2(rect.end.x-10-bracket,rect.position.y+10),bracket_color,2)
+	draw_line(Vector2(rect.end.x-10,rect.position.y+10),Vector2(rect.end.x-10,rect.position.y+10+bracket),bracket_color,2)
 
 func _button(rect: Rect2, label: String, primary: bool) -> void:
-	draw_rect(rect, Color("a65d38") if primary else Color("303c3d"), true)
-	draw_rect(rect, Color("e8b65b") if primary else Color("76847b"), false, 2)
-	draw_string(ui_font, rect.position+Vector2(8,rect.size.y/2+6), label, HORIZONTAL_ALIGNMENT_CENTER, rect.size.x-16, 17 if primary else 14, Color("fff1d2"))
+	var hover: bool = rect.has_point(ui_mouse)
+	var fill: Color = Color("a65d38") if primary else Color("223033")
+	if hover: fill = fill.lightened(0.10)
+	if primary and hover: fill = fill.lightened(0.06)
+	draw_rect(Rect2(rect.position+Vector2(0,3),rect.size),Color(0,0,0,0.30),true)
+	draw_rect(rect,fill,true)
+	draw_rect(rect,Color("f0c369") if primary else (Color("9fb5a8") if hover else Color("53645d")),false,2)
+	draw_rect(Rect2(rect.position,Vector2(5,rect.size.y)),Color("f1c15f") if primary else Color("7d9689"),true)
+	draw_string(ui_font,rect.position+Vector2(10,rect.size.y*0.5+6),label,HORIZONTAL_ALIGNMENT_CENTER,rect.size.x-20,16 if primary else 15,Color("fff3d8"))
 
 func _draw_settings() -> void:
 	_draw_title_background()
-	draw_rect(Rect2(300,105,680,550), Color("182226"),true)
-	draw_rect(Rect2(300,105,680,5), Color("e0a64f"))
-	draw_string(ui_font, Vector2(0,165), "AUDIO & GAME SETTINGS", HORIZONTAL_ALIGNMENT_CENTER, W, 34, Color("f4dbab"))
-	_draw_audio_slider(250,"BACKGROUND MUSIC","music")
-	_draw_audio_slider(320,"WEAPON / SHOOTING SFX","shooting")
-	_draw_audio_slider(390,"EXPLOSION SFX","explosions")
-	_draw_audio_slider(460,"ENVIRONMENT / MOVEMENT","environment")
-	_button(Rect2(365,510,255,48), "MUTE: %s" % ("ON" if audio_muted else "OFF"), audio_muted)
-	_button(Rect2(660,510,255,48), "SCREEN SHAKE: %s" % ("ON" if screen_shake_enabled else "OFF"), false)
-	_button(Rect2(365,565,550,42), "TOUCH CONTROLS PREVIEW: %s" % ("ON" if touch_controls_preview else "OFF"), touch_controls_preview)
-	_button(Rect2(445,615,390,38), "BACK", false)
+	_draw_panel_rect(Rect2(270,80,740,580))
+	draw_string(ui_font,Vector2(0,132),"SETTINGS & PROFILE",HORIZONTAL_ALIGNMENT_CENTER,W,30,Color("f4dbab"))
+	draw_string(ui_font,Vector2(320,180),"AUDIO MIX",HORIZONTAL_ALIGNMENT_LEFT,-1,15,Color("d8b56d"))
+	draw_line(Vector2(320,188),Vector2(960,188),Color("3c4d48"),1)
+	_draw_audio_slider(210,"BACKGROUND MUSIC","music")
+	_draw_audio_slider(268,"WEAPON / SHOOTING SFX","shooting")
+	_draw_audio_slider(326,"EXPLOSION SFX","explosions")
+	_draw_audio_slider(384,"ENVIRONMENT / MOVEMENT","environment")
+	draw_string(ui_font,Vector2(320,432),"GAME & DISPLAY",HORIZONTAL_ALIGNMENT_LEFT,-1,15,Color("d8b56d"))
+	draw_line(Vector2(320,440),Vector2(960,440),Color("3c4d48"),1)
+	_button(Rect2(320,448,300,42),"MUTE: %s" % ("ON" if audio_muted else "OFF"),audio_muted)
+	_button(Rect2(660,448,300,42),"SCREEN SHAKE: %s" % ("ON" if screen_shake_enabled else "OFF"),false)
+	_button(Rect2(320,496,300,42),"FULLSCREEN: %s" % ("ON" if fullscreen_enabled else "OFF"),fullscreen_enabled)
+	_button(Rect2(660,496,300,42),"TOUCH PREVIEW: %s" % ("ON" if touch_controls_preview else "OFF"),touch_controls_preview)
+	draw_string(ui_font,Vector2(320,576),"CALLSIGN",HORIZONTAL_ALIGNMENT_LEFT,260,14,Color("d8e1d6"))
+	draw_string(ui_font,Vector2(320,598),"2-16 LETTERS, NUMBERS, SPACES, _ - .",HORIZONTAL_ALIGNMENT_LEFT,300,10,Color("8fa198"))
+	_button(Rect2(445,612,390,38),"BACK",false)
 
 func _draw_audio_slider(row_y: float, label: String, category: String) -> void:
 	draw_string(ui_font, Vector2(365,row_y+20), label, HORIZONTAL_ALIGNMENT_LEFT, 260, 16, Color("d8e1d6"))
@@ -2491,32 +3133,144 @@ func _draw_audio_slider(row_y: float, label: String, category: String) -> void:
 	draw_circle(Vector2(644+252*value,row_y+10),10,Color("fff0ce"))
 	draw_string(ui_font,Vector2(920,row_y+17),"%d%%" % int(value*100),HORIZONTAL_ALIGNMENT_RIGHT,48,14,Color("e9ddc1"))
 
+func _lobby_tab_rect(index: int) -> Rect2:
+	return Rect2(80.0 + index*285.0,150,260,38)
+
+func _room_card_rect(index: int) -> Rect2:
+	return Rect2(100,232.0 + index*70.0,700,60)
+
 func _draw_lobby() -> void:
 	_draw_title_background()
-	draw_rect(Rect2(260,95,760,565),Color("172226"),true)
-	draw_rect(Rect2(260,95,760,5),Color("e0a64f"))
-	draw_string(ui_font,Vector2(0,145),"MULTIPLAYER OPERATIONS",HORIZONTAL_ALIGNMENT_CENTER,W,32,Color("f4dbab"))
-	draw_string(ui_font,Vector2(0,185),"PRIVATE ENet ROOM  •  UDP %d  •  UP TO 8 PLAYERS" % room_port,HORIZONTAL_ALIGNMENT_CENTER,W,16,Color("bdc8be"))
-	draw_string(ui_font,Vector2(445,255),"CALLSIGN",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_string(ui_font,Vector2(445,344),"HOST ADDRESS TO JOIN",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_rect(Rect2(360,390,560,140),Color("222e32"),true)
-	draw_string(ui_font,Vector2(390,418),"CONNECTED OPERATORS  (%d / 8)" % maxi(1,room_players.size()),HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f0e0be"))
+	draw_string(ui_font,Vector2(0,110),"ONLINE OPERATIONS",HORIZONTAL_ALIGNMENT_CENTER,W,32,Color("f4dbab"))
+	draw_string(ui_font,Vector2(0,136),"ROOM DIRECTORY  •  PLAYIT.GG / DIRECT UDP  •  UP TO 8 PLAYERS",HORIZONTAL_ALIGNMENT_CENTER,W,14,Color("bdc8be"))
+	var tab_names: Array = ["BROWSE ROOMS","HOST ROOM","DIRECT JOIN","ROOM"]
+	for i in 4:
+		_button(_lobby_tab_rect(i),tab_names[i],lobby_tab == ["browse","host","direct","room"][i])
+	if lobby_tab == "browse": _draw_browse_tab()
+	elif lobby_tab == "host": _draw_host_tab()
+	elif lobby_tab == "direct": _draw_direct_tab()
+	else: _draw_room_tab()
+	if lobby_tab != "room":
+		draw_string(ui_font,Vector2(0,676),net_status,HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("e4ca8f"))
+
+func _draw_browse_tab() -> void:
+	draw_rect(Rect2(70,200,1140,440),Color("172226"),true)
+	draw_rect(Rect2(70,200,1140,4),Color("e0a64f"))
+	draw_rect(Rect2(90,220,720,400),Color("111a1d"),true)
+	draw_rect(Rect2(830,220,360,420),Color("1d292d"),true)
+	draw_string(ui_font,Vector2(104,244),"PUBLIC ROOMS",HORIZONTAL_ALIGNMENT_LEFT,-1,17,Color("f0e0be"))
+	draw_string(ui_font,Vector2(844,244),"ROOM DETAILS",HORIZONTAL_ALIGNMENT_LEFT,-1,17,Color("f0e0be"))
+	if room_list.is_empty():
+		draw_string(ui_font,Vector2(112,320),"No public rooms loaded.",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("aebbb1"))
+		if room_directory != null and room_directory.is_configured():
+			draw_string(ui_font,Vector2(112,346),"The directory is empty. Create a room",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("87968c"))
+			draw_string(ui_font,Vector2(112,366),"from HOST ROOM, or press REFRESH.",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("87968c"))
+		else:
+			draw_string(ui_font,Vector2(112,346),"Set the Cloudflare Worker URL in HOST ROOM,",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("87968c"))
+			draw_string(ui_font,Vector2(112,366),"then press REFRESH below.",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("87968c"))
+	for i in mini(room_list.size(),5):
+		_draw_room_card(i,room_list[i])
+	if selected_room.is_empty():
+		draw_string(ui_font,Vector2(844,292),"Select a room to inspect it.",HORIZONTAL_ALIGNMENT_LEFT,330,14,Color("aebbb1"))
+		draw_string(ui_font,Vector2(844,320),"The directory lists rooms whose hosts",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
+		draw_string(ui_font,Vector2(844,340),"configured a playit.gg or public address.",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
+	else:
+		draw_string(ui_font,Vector2(844,278),str(selected_room.get("name","Ranger Operation")).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,330,17,Color("f5dfb0"))
+		draw_string(ui_font,Vector2(844,306),"HOST  %s" % str(selected_room.get("host_name","Ranger")),HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		var mode_text: String = "BATTLE ROYALE" if str(selected_room.get("mode","campaign")) == "battle_royale" else "CAMPAIGN CO-OP"
+		draw_string(ui_font,Vector2(844,330),"MODE  %s" % mode_text,HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		var mission_index: int = clampi(int(selected_room.get("mission",0)),0,LEVELS.size()-1)
+		draw_string(ui_font,Vector2(844,354),"MISSION  %s" % LEVELS[mission_index].name.to_upper(),HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		draw_string(ui_font,Vector2(844,378),"PLAYERS  %d / %d" % [int(selected_room.get("players",1)),int(selected_room.get("max_players",8))],HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		draw_string(ui_font,Vector2(844,402),"ADDRESS  %s:%d" % [str(selected_room.get("address","")),int(selected_room.get("port",24567))],HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		if bool(selected_room.get("is_private",false)): draw_string(ui_font,Vector2(844,426),"PRIVATE ROOM  •  CODE REQUIRED",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("ffcf9c"))
+	_button(Rect2(845,470,330,42),"JOIN SELECTED ROOM",not selected_room.is_empty())
+	_button(Rect2(845,570,330,38),"JOIN BY CODE",true)
+	_button(Rect2(845,615,330,30),"REFRESH DIRECTORY",true)
+	draw_string(ui_font,Vector2(104,608),room_list_status,HORIZONTAL_ALIGNMENT_LEFT,680,11,Color("9fae9f"))
+
+func _draw_room_card(index: int, room: Dictionary) -> void:
+	var rect: Rect2 = _room_card_rect(index)
+	var selected: bool = not selected_room.is_empty() and str(selected_room.get("id","")) == str(room.get("id",""))
+	draw_rect(rect,Color("26353a") if selected else Color("202c30"),true)
+	if selected: draw_rect(Rect2(rect.position,Vector2(5,rect.size.y)),Color("e0a64f"),true)
+	draw_string(ui_font,Vector2(rect.position.x+16,rect.position.y+24),str(room.get("name","Ranger Operation")).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,420,16,Color("f3e3c1"))
+	var mode_text: String = "BATTLE ROYALE" if str(room.get("mode","campaign")) == "battle_royale" else "CAMPAIGN"
+	var mission_index: int = clampi(int(room.get("mission",0)),0,LEVELS.size()-1)
+	draw_string(ui_font,Vector2(rect.position.x+16,rect.position.y+45),"%s  •  %s  •  %s" % [mode_text,LEVELS[mission_index].name.to_upper(),str(room.get("host_name","Ranger"))],HORIZONTAL_ALIGNMENT_LEFT,480,12,Color("aebbb1"))
+	draw_string(ui_font,Vector2(rect.position.x+520,rect.position.y+24),"%d/%d" % [int(room.get("players",1)),int(room.get("max_players",8))],HORIZONTAL_ALIGNMENT_RIGHT,150,15,Color("e0a64f"))
+	draw_string(ui_font,Vector2(rect.position.x+520,rect.position.y+45),"PRIVATE" if bool(room.get("is_private",false)) else "PUBLIC",HORIZONTAL_ALIGNMENT_RIGHT,150,11,Color("ffcf9c" if bool(room.get("is_private",false)) else "91b58e"))
+
+func _draw_host_tab() -> void:
+	draw_rect(Rect2(70,200,1140,450),Color("172226"),true)
+	draw_rect(Rect2(70,200,1140,4),Color("e0a64f"))
+	draw_string(ui_font,Vector2(100,225),"CALLSIGN",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
+	draw_string(ui_font,Vector2(100,285),"ROOM NAME",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
+	draw_string(ui_font,Vector2(100,345),"PLAYIT.GG PUBLIC ADDRESS",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
+	draw_string(ui_font,Vector2(100,405),"PUBLIC PORT",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
+	draw_string(ui_font,Vector2(820,370),"PRIVATE CODE (OPTIONAL)",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
+	draw_string(ui_font,Vector2(100,465),"DIRECTORY URL (CLOUDFLARE WORKER)",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
+	draw_string(ui_font,Vector2(100,490),"Leave the public address blank for LAN/direct-only hosting.",HORIZONTAL_ALIGNMENT_LEFT,-1,11,Color("87968c"))
+	_button(Rect2(100,510,300,40),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
+	var mission_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d  •  %s" % [selected_level+1,LEVELS[selected_level].name]
+	_button(Rect2(420,510,300,40),mission_label,false)
+	_button(Rect2(740,510,300,42),"ROOM OPEN" if net_host else "CREATE ROOM",not net_host)
+	_button(Rect2(740,562,300,38),"START MATCH",net_host)
+	_button(Rect2(740,608,300,32),"CLOSE ROOM",net_host)
+	draw_string(ui_font,Vector2(100,572),"1. Open a playit.gg UDP tunnel to local port %d." % room_port,HORIZONTAL_ALIGNMENT_LEFT,600,12,Color("aebbb1"))
+	draw_string(ui_font,Vector2(100,594),"2. Paste its public address and port above, then CREATE ROOM.",HORIZONTAL_ALIGNMENT_LEFT,600,12,Color("aebbb1"))
+	draw_string(ui_font,Vector2(100,616),"3. Share the room from BROWSE, or send the private code.",HORIZONTAL_ALIGNMENT_LEFT,600,12,Color("aebbb1"))
+	if not directory_url.is_empty():
+		draw_string(ui_font,Vector2(100,642),"Directory: %s" % directory_url,HORIZONTAL_ALIGNMENT_LEFT,600,10,Color("91b58e"))
+
+func _draw_direct_tab() -> void:
+	draw_rect(Rect2(70,200,1140,450),Color("172226"),true)
+	draw_rect(Rect2(70,200,1140,4),Color("e0a64f"))
+	draw_string(ui_font,Vector2(0,245),"DIRECT CONNECTION",HORIZONTAL_ALIGNMENT_CENTER,W,22,Color("f4dbab"))
+	draw_string(ui_font,Vector2(500,280),"HOST ADDRESS",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
+	draw_string(ui_font,Vector2(500,342),"UDP PORT",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
+	draw_string(ui_font,Vector2(0,408),"Use a LAN IP, public IP, or playit.gg address. The host must open UDP port %d." % room_port,HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("aebbb1"))
+	_button(Rect2(500,436,240,48),"JOIN AS PLAYER",true)
+	_button(Rect2(760,436,240,48),"JOIN AS SPECTATOR",false)
+	_button(Rect2(500,506,500,40),"BACK TO MENU",false)
+	draw_string(ui_font,Vector2(0,590),"Callsign: %s" % _callsign(),HORIZONTAL_ALIGNMENT_CENTER,W,14,Color("d7c69f"))
+
+func _draw_room_tab() -> void:
+	draw_rect(Rect2(70,200,1140,450),Color("172226"),true)
+	draw_rect(Rect2(70,200,1140,4),Color("e0a64f"))
+	if not net_active:
+		draw_string(ui_font,Vector2(0,280),"NOT CONNECTED",HORIZONTAL_ALIGNMENT_CENTER,W,26,Color("f4dbab"))
+		draw_string(ui_font,Vector2(0,316),"Create a room or join one from BROWSE / DIRECT.",HORIZONTAL_ALIGNMENT_CENTER,W,15,Color("aebbb1"))
+		_button(Rect2(490,380,300,46),"BROWSE ROOMS",true)
+		return
+	draw_string(ui_font,Vector2(100,245),host_room_name.to_upper() if not host_room_name.is_empty() else "RANGER OPERATION",HORIZONTAL_ALIGNMENT_LEFT,700,24,Color("f4dbab"))
+	draw_string(ui_font,Vector2(100,272),"%s  •  %s" % ["BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP",net_status],HORIZONTAL_ALIGNMENT_LEFT,850,13,Color("aebbb1"))
+	if not host_public_address.is_empty():
+		draw_string(ui_font,Vector2(100,294),"PUBLIC  %s:%d" % [host_public_address,host_public_port],HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("91b58e"))
+	else:
+		draw_string(ui_font,Vector2(100,294),"LAN / DIRECT  •  UDP %d" % room_port,HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("91b58e"))
+	if not host_room_id.is_empty(): draw_string(ui_font,Vector2(100,314),"DIRECTORY ID  %s" % host_room_id,HORIZONTAL_ALIGNMENT_LEFT,700,11,Color("87968c"))
+	draw_string(ui_font,Vector2(100,345),"CONNECTED OPERATORS",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f0e0be"))
 	var player_index: int = 0
 	for peer_key in room_players.keys():
 		var operator_name: String = str(room_players[peer_key])
+		var role: String = str(room_roles.get(peer_key,"player"))
 		var host_marker: String = "  • HOST" if str(peer_key) == "1" else ""
-		var player_column: int = player_index / 4
-		var player_row: int = player_index % 4
-		draw_string(ui_font,Vector2(390+player_column*260,446+player_row*20),"-  %s%s" % [operator_name,host_marker],HORIZONTAL_ALIGNMENT_LEFT,250,14,Color("c9d5cc"))
+		var role_marker: String = "  • SPECTATOR" if role == "spectator" else ("  • JOINING" if role == "pending" else "")
+		var column: int = player_index / 4
+		var row: int = player_index % 4
+		draw_string(ui_font,Vector2(100+column*500,375+row*25),"-  %s%s%s" % [operator_name,host_marker,role_marker],HORIZONTAL_ALIGNMENT_LEFT,470,14,Color("c9d5cc"))
 		player_index += 1
-	_button(Rect2(355,205,280,38), "MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"), match_mode == "battle_royale")
-	var mission_picker_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d / %02d  •  %s" % [selected_level+1,LEVELS.size(),LEVELS[selected_level].name]
-	_button(Rect2(645,205,280,38),mission_picker_label,false)
-	_button(Rect2(355,535,270,55), "ROOM OPEN" if net_host else "CREATE ROOM", true)
-	_button(Rect2(655,535,270,55), "CONNECTED" if net_active and not net_host else "JOIN ROOM", false)
-	_button(Rect2(355,595,270,48), "START MATCH" if net_host else "HOST STARTS MATCH", net_host)
-	_button(Rect2(655,595,270,48), "BACK / DISCONNECT", false)
-	draw_string(ui_font,Vector2(215,685),net_status,HORIZONTAL_ALIGNMENT_CENTER,850,14,Color("e4ca8f"))
+	draw_string(ui_font,Vector2(100,485),"%d player%s  •  %d spectator%s" % [_active_player_count(),"" if _active_player_count() == 1 else "s",room_players.size()-_active_player_count(),"" if room_players.size()-_active_player_count() == 1 else "s"],HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("87968c"))
+	if net_host:
+		_button(Rect2(100,510,300,40),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
+		var mission_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d  •  %s" % [selected_level+1,LEVELS[selected_level].name]
+		_button(Rect2(420,510,300,40),mission_label,false)
+		_button(Rect2(740,510,300,42),"START / RESTART MATCH",true)
+		_button(Rect2(740,562,300,38),"LEAVE ROOM",false)
+	else:
+		draw_string(ui_font,Vector2(100,520),"WAITING FOR THE HOST TO START THE MATCH",HORIZONTAL_ALIGNMENT_LEFT,650,15,Color("ffcf9c"))
+		_button(Rect2(740,510,300,42),"LEAVE ROOM",false)
 
 func _draw_connecting() -> void:
 	_draw_title_background()

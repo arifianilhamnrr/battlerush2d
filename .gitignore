@@ -10,3 +10,5 @@ online/worker/.wrangler/
 tools/jdk/
 tools/venv/
 tools/templates/
+
+tools/*.tar.gz

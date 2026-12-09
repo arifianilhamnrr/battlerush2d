@@ -4,11 +4,16 @@ BattleRush2D is an original, cartoon-styled 2D military platform shooter built i
 
 ## Run on macOS
 
-1. Install **Godot 4.2 or newer, Standard edition** (the project was parser-checked in Godot 4.7.2).
-2. Extract `BattleRush2D_Final.zip`.
-3. Open Godot Project Manager, choose **Import**, select the extracted `BattleRush2D/project.godot`, and open the project.
-4. Press **F6** to run the main scene or **F5** to run the project.
-5. If Godot reports project migration after opening an older copy, use the latest extracted project folder and allow the migration there. Do not keep opening an older duplicate from Godot's recent-project list.
+1. Install **Godot 4.7.2 Standard** and its matching export templates.
+2. Open Godot Project Manager, choose **Import**, select this project's `project.godot`, and open the project.
+3. Press **F5** to run the game. Prebuilt local artifacts are in `builds/` after an export; see [`docs/BUILDING.md`](docs/BUILDING.md).
+4. Allow Godot to reimport assets if prompted. Keep only this copy of the project in the recent-project list.
+
+## Documentation
+
+- [`docs/ONLINE_SETUP.md`](docs/ONLINE_SETUP.md): LAN/direct UDP, playit.gg, Cloudflare Worker/D1, verification checklist.
+- [`docs/BUILDING.md`](docs/BUILDING.md): export presets, commands, outputs, signing caveats.
+- [`docs/TESTING.md`](docs/TESTING.md): automated probes, visual QA, and known gaps.
 
 ## Controls
 
@@ -25,30 +30,24 @@ The pistol has unlimited ammunition. Other weapons have distinct damage, range, 
 
 ## Campaign and menus
 
-The menu includes campaign/level selection, multiplayer lobby, settings, and quit. Ten long side-scrolling missions unlock in order: Desert Military Base, Abandoned Warzone, Military Industrial Zone, Night Mountain Foothills, Mountain Summit Headquarters, Alpine Supply Pass, Jungle River Ruins, Coastal Fortress, Volcanic Foundry, and Arctic Command. Each mission has its own layered illustrated panorama, terrain palette, and set dressing. Missions 5 and 10 end at elevated extraction beacons and feature commander fights. The mission-complete report highlights the mission name, score, cleared-enemy count, elapsed time, and a three-star performance rating, with Next Level, Replay Level, and Main Menu actions. Extraction uses a marked landing pad with animated locator lighting and a clear locked/ready state. Pause includes Resume, Settings, Main Menu/Leave Room, and Quit.
+The menu starts the next unlocked campaign mission, opens the online lobby, settings/profile, or quit. Ten long side-scrolling missions unlock in order: Desert Military Base, Abandoned Warzone, Military Industrial Zone, Night Mountain Foothills, Mountain Summit Headquarters, Alpine Supply Pass, Jungle River Ruins, Coastal Fortress, Volcanic Foundry, and Arctic Command. Each mission has its own layered illustrated panorama, terrain palette, and set dressing. Missions 5 and 10 end at elevated extraction beacons and feature commander fights. The mission-complete report highlights the mission name, score, cleared-enemy count, elapsed time, and a three-star performance rating, with Next Level, Replay Level, and Main Menu actions. Extraction uses a marked landing pad with animated locator lighting and a clear locked/ready state. Pause includes Resume, Settings, Main Menu/Leave Room, and Quit.
 
-## Online multiplayer setup
+## Online multiplayer
 
-The lobby uses Godot's ENet high-level multiplayer with a listen-server host. Up to eight players (host plus seven clients) can join. The host simulates the match and publishes player, health, weapon/ammo, enemy, projectile, pickup, score, and mission state. Clients send movement, aim, jump, jetpack, fire, reload, and weapon selection input.
+The lobby uses Godot's ENet listen-server multiplayer. The host runs the match on UDP `24567`; up to eight players can connect (host plus seven clients), and additional clients can join as spectators. Campaign Co-op and private Battle Royale are host authoritative, with compressed 20 Hz snapshots, callsign/role rosters, public and private room entry, and up to five reconnect attempts.
 
-### Test two devices on the same Wi-Fi
+- **LAN/direct:** host leaves the public address blank and creates a room; clients use **DIRECT JOIN** with the host's LAN IP.
+- **Internet without router forwarding:** host runs a free playit.gg UDP tunnel to local port `24567`, enters the assigned public address/port under **HOST ROOM**, and creates the room.
+- **Public room browsing:** optionally deploy the included Cloudflare Worker + D1 directory, paste its URL into **HOST ROOM**, and publish the room. Private rooms use a 4–12 character code. The directory never relays gameplay traffic.
 
-1. Run the extracted project on both devices using compatible Godot builds.
-2. On the host, choose **Multiplayer Lobby**, enter a callsign, and click **Create Room**. The lobby should show the host and indicate UDP port **24567**.
-3. Find the host device's private LAN IP address in macOS **System Settings → Wi-Fi → Details** (or the operating system's network settings on the second device).
-4. On the joining device, enter that private IP in **Host Address to Join** and click **Join Room**. The roster should list both callsigns.
-5. The host clicks **Start Match**. Move, jump, use the jetpack, switch all five weapons, fire, reload, damage enemies, collect ammo, and complete the mission. The host controls shared pause and match restart.
-6. If the host firewall prompts, allow incoming connections for Godot. Both devices must be on the same reachable network; guest Wi-Fi/client isolation can prevent peer connections.
-
-### Test across the internet
-
-This build supports direct Internet connections, but does not include matchmaking, a relay, account service, or a dedicated server. The host must have a publicly reachable address and forward **UDP port 24567** on the router/firewall to the host device. Share the host's public IP with the joining player; the client enters it in the lobby. The router may not support inbound forwarding (for example, carrier-grade NAT); in that case use a reachable VPS/server or add a relay service. Keep the host game running for the whole match. The host is authoritative for match state, but this prototype does not have production anti-cheat, encrypted identity, reconnection, or prediction/interpolation.
+See [`docs/ONLINE_SETUP.md`](docs/ONLINE_SETUP.md) for exact deployment commands, API details, security limits, and a two-device checklist. The bundled directory URL is blank so LAN play works without any external service.
 
 ## Included assets and licenses
 
 - `assets/backgrounds/bongseng/`: source artwork is retained in the project for reference and credit, but the game no longer draws its countryside road panorama. Mission skies, ridgelines, foliage, and summit peak are drawn in original GDScript. See [`ASSET_CREDITS.md`](ASSET_CREDITS.md) for creator, source, and usage terms.
 
-- `assets/branding/uin_logo.png`: the logo supplied by the project owner, shown at small size in the top-left corner of the game.
+- `assets/branding/ranger_logo.png`: original Ranger emblem generated for this project and shown in the top-left corner.
+- `assets/branding/icon.png`: original square application icon generated for this project.
 - `assets/fonts/Rajdhani-SemiBold.ttf`: Rajdhani SemiBold from Google Fonts / Indian Type Foundry, licensed under the SIL Open Font License 1.1. License text is in `assets/fonts/OFL.txt`.
 - `assets/audio/music_loop.wav`, `field_ambience.wav`, `shoot.wav`, `jump.wav`, `jetpack.wav`, `explosion.wav`, `reload.wav`: original synthesized audio made for this project; no third-party audio asset is included.
 - `assets/backgrounds/level_01.svg` through `level_05.svg`: original project artwork retained for reference. Campaign backdrops and foreground rock platforms are drawn by the game.
@@ -56,26 +55,19 @@ This build supports direct Internet connections, but does not include matchmakin
 
 No downloaded game sprites, Mini Militia artwork, or external plugins are included.
 
-## QA status and local checklist
+## QA status
 
-The project was scanned and launched in **Godot 4.7.2 headless mode**. A temporary validation script instantiated all ten missions in solo and co-op, checked backdrop loading and enemy totals (including the commander missions), and checked extraction placement on both summit missions. No GDScript parser/runtime errors appeared in those checks. The headless environment emitted OS certificate-store and editor preference-save warnings. This does not substitute for a full interactive playthrough, touchscreen-device test, or two-device network test. Run the steps below in the editor and watch **Debugger → Errors**:
+Local automated checks cover Godot import/headless startup, host/player/spectator networking, host directory registration/heartbeat/removal, the GDScript directory client against a local Wrangler Worker, reconnect-timeout progression, visual screenshots, and desktop/Android exports. See [`docs/TESTING.md`](docs/TESTING.md) for commands and results.
 
-1. Open every menu, select and deploy each of the ten solo missions, then use the in-game pause menu and return to play. Verify the extraction marker is above the final ledge in missions 5 and 10.
-2. Exercise movement, jump, jetpack, shooting with mouse and keyboard, weapons 1–5, ammo pickup, reload, damage, enemy death, extraction, victory, next mission, defeat, retry, and return to menu.
-3. Adjust each audio slider, toggle mute, quit and relaunch to verify saved settings.
-4. On a touchscreen device, run in landscape and confirm the virtual joystick moves smoothly in both directions, aim by tapping or dragging over a target, hold FIRE, and use JUMP, JET, WPN, RELOAD, and pause. For Android installation, install Godot export templates, configure the Android SDK/JDK in Editor Settings, add an Android export preset, and export/install the APK.
-5. Run the two-device LAN steps above. Confirm the host can select all ten missions, co-op enemy counts are double solo, names and colors identify local/remote players, roster updates, synchronized movement/health/deaths/shooting/weapon state, shared progression, replay, and disconnect handling.
-6. If testing online, verify inbound UDP 24567 through the host firewall and router, then repeat with a remote connection.
+Not yet performed here: two real networks, an actual playit.gg tunnel, deployed Cloudflare D1, Windows/Linux runtime, physical Android install, and interactive full campaign playthroughs. Use the checklists in the setup and testing docs before calling a build release-ready.
 
-## Private Battle Royale prototype
+## Private Battle Royale
 
-From **Multiplayer / Battle Royale**, create or join a private ENet room. In the lobby, tap **Mode** to switch between **Campaign Co-op** and **Private Battle Royale**. In Campaign Co-op, the host taps the mission selector to choose any of the ten levels; the selected level is synchronized to clients. Co-op spawns twice the solo enemy count, including two reduced-health commanders in the summit and arctic missions. Unique player names are synchronized above characters (default names become Player 1, Player 2, Player 3, and so on); each device shows its local player name in blue and teammates in white. Duplicate callsigns are made unique by the host. The room host starts Battle Royale once at least two players are connected (up to the room capacity). Players spawn across the Warzone arena, pick up ammunition, fight each other, and must stay inside the shrinking safe zone. Eliminated players spectate; the last player alive wins. The touch HUD remains enabled on supported phones, and aim by tapping a target then holding FIRE.
+The host switches the room to **Battle Royale** in the room tab and starts once at least two players are connected. Players spawn across the Warzone arena, collect ammunition, fight, and stay inside the shrinking safe zone. Eliminated players spectate teammates/opponents; the last player alive wins. The local rating in `user://player_profile.cfg` is +25 for a win and -12 for a loss; it is a per-device prototype score, not a secure ranked ladder. There is no account service, anti-cheat, global leaderboard, or encrypted identity.
 
-A small **local rating** is saved on each device (`user://player_profile.cfg`): +25 for a win and -12 for a loss. It is a local prototype score, not a secure or shared competitive rank. Rooms are host-address ENet rooms; this build has no public matchmaking, account system, anti-cheat validation, global leaderboard, relay, or dedicated authoritative server. For two-phone tests, use the same Wi-Fi and join the host's LAN IP; internet play needs UDP 24567 forwarded to the host. A real ranked service requires a deployed backend and server-side rating updates before it should be presented as an official ranked ladder.
+## Build and install
 
-## Build and install on Android
-
-The ZIP contains the Godot project, not a prebuilt APK. Open the project in Godot 4.7.2, install the matching Godot export templates from **Editor → Manage Export Templates**, install OpenJDK 17 and Android Studio's SDK packages, then set **Editor Settings → Export → Android → Java SDK Path** and **Android SDK Path**. In **Project → Export**, add an **Android** preset, choose an APK output path, and export. Enable USB debugging to install directly, or transfer the APK to the phone and allow installation from that source. The project locks phones to landscape and uses a 1280×720 canvas that scales without distortion across desktop and mobile windows; touch controls stay anchored to the screen corners and appear automatically on touch devices. Follow the version-specific [Godot Android export setup](https://docs.godotengine.org/en/4.7/tutorials/export/exporting_for_android.html) if the editor shows a setup error.
+The project includes macOS, Windows, Linux, and Android export presets. See [`docs/BUILDING.md`](docs/BUILDING.md) for commands and requirements. The APK is a debug-signed, arm64 build; Windows/Linux/macOS builds are unsigned. No build has been tested on physical Android or Windows/Linux hardware in this environment.
 
 ## Visual pass notes
 
@@ -84,4 +76,4 @@ The gameplay scene uses a sampled uneven ground contour and irregular floating r
 
 ## Current limitations
 
-Two-device synchronization and touch-device layout still need a real device test. The online mode is a host-authoritative ENet prototype requiring UDP 24567 reachability; it has no relay, matchmaking, account service, or production anti-cheat. The environment obstacles and set dressing are visual props; walkable ground and platform top surfaces use the game’s custom sampled collision logic rather than polygon physics bodies, and most props are not solid blockers.
+Real cross-network play, the Cloudflare/playit deployment, Windows/Linux runtime, and physical Android remain user-side tests. The online mode is a host-authoritative ENet game requiring UDP 24567 reachability (directly or through playit.gg); the optional directory is not a relay, account service, or anti-cheat system. Most environment props are visual, and walkable surfaces use the game's custom sampled collision logic rather than polygon physics bodies. Visual QA now captures at 1280×720; the touch layout and reconnect exhaustion path were validated locally, but not on a physical phone or across two real networks.
