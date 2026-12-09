@@ -351,11 +351,14 @@ func _ui_point(point: Vector2) -> Vector2:
 func _aim_point(point: Vector2) -> Vector2:
 	return Vector2(point.x, (point.y-ui_offset.y)/ui_scale)
 
+func _full_ui_rect() -> Rect2:
+	return Rect2(-ui_offset / ui_scale, _view_size() / ui_scale)
+
 func _place_control(control: LineEdit, design_position: Vector2, design_size: Vector2) -> void:
 	if control == null: return
 	control.position = ui_offset+design_position*ui_scale
 	control.size = design_size*ui_scale
-	control.add_theme_font_size_override("font_size",maxi(11,int(17*ui_scale)))
+	control.add_theme_font_size_override("font_size",maxi(12,int(16*ui_scale)))
 
 func _sync_control_positions() -> void:
 	_refresh_ui_metrics()
@@ -363,20 +366,20 @@ func _sync_control_positions() -> void:
 	var browse_tab: bool = screen == "lobby" and lobby_tab == "browse"
 	var direct_tab: bool = screen == "lobby" and lobby_tab == "direct"
 	if screen == "settings":
-		_place_control(username_input,Vector2(640,552),Vector2(260,38))
+		_place_control(username_input,Vector2(600,530),Vector2(360,38))
 	elif host_tab:
-		_place_control(username_input,Vector2(640,205),Vector2(360,38))
+		_place_control(username_input,Vector2(480,204),Vector2(700,38))
 	if host_tab:
-		_place_control(room_name_input,Vector2(640,260),Vector2(360,38))
-		_place_control(public_address_input,Vector2(640,320),Vector2(360,38))
-		_place_control(public_port_input,Vector2(640,380),Vector2(160,38))
-		_place_control(code_input,Vector2(820,380),Vector2(180,38))
-		_place_control(directory_input,Vector2(640,440),Vector2(360,38))
+		_place_control(room_name_input,Vector2(480,256),Vector2(700,38))
+		_place_control(public_address_input,Vector2(480,308),Vector2(700,38))
+		_place_control(public_port_input,Vector2(480,360),Vector2(220,38))
+		_place_control(code_input,Vector2(880,360),Vector2(300,38))
+		_place_control(directory_input,Vector2(480,412),Vector2(700,38))
 	elif browse_tab:
-		_place_control(code_input,Vector2(870,525),Vector2(280,36))
+		_place_control(code_input,Vector2(838,482),Vector2(330,38))
 	elif direct_tab:
-		_place_control(address_input,Vector2(500,290),Vector2(500,38))
-		_place_control(port_input,Vector2(500,352),Vector2(160,38))
+		_place_control(address_input,Vector2(390,276),Vector2(500,38))
+		_place_control(port_input,Vector2(390,348),Vector2(220,38))
 
 func _on_viewport_size_changed() -> void:
 	_refresh_ui_metrics()
@@ -516,16 +519,25 @@ func _input(event: InputEvent) -> void:
 			else:
 				local_paused = false
 				screen = "playing"
+		elif event.keycode == KEY_ESCAPE and screen == "settings":
+			_save_profile()
+			screen = settings_return_screen
+		elif event.keycode == KEY_ESCAPE and screen in ["lobby", "connecting"]:
+			if net_active: _leave_network()
+			else: screen = "menu"
 	if event is InputEventMouseButton and event.pressed:
 		var mouse_ui: Vector2 = _ui_point(event.position)
 		last_mouse = _aim_point(event.position)
 		if screen == "playing" and event.button_index == MOUSE_BUTTON_LEFT:
-			if mouse_ui.x > W-92 and mouse_ui.y < 82:
+			if _hud_pause_button_rect().has_point(mouse_ui):
 				local_paused = net_active and not net_host
 				screen = "pause"
-			elif mouse_ui.y > H-64 and mouse_ui.x >= 610 and mouse_ui.x < 1110:
-				weapon = clampi(int((mouse_ui.x-610.0)/100.0),0,WEAPON_NAMES.size()-1)
-			elif not net_active or net_host: _shoot(false)
+			else:
+				var clicked_slot: int = _weapon_slot_at(mouse_ui)
+				if clicked_slot >= 0:
+					weapon = clicked_slot
+				elif not net_active or net_host:
+					_shoot(false)
 		elif screen == "playing" and event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			weapon = posmod(weapon + 1, WEAPON_NAMES.size())
 		elif screen == "playing" and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -536,7 +548,7 @@ func _input(event: InputEvent) -> void:
 		if screen == "playing":
 			var touch_ui: Vector2 = _ui_point(event.position)
 			if event.pressed:
-				if touch_ui.x > W-92.0 and touch_ui.y < 82.0:
+				if _hud_pause_button_rect().has_point(touch_ui):
 					local_paused = net_active and not net_host
 					screen = "pause"
 				elif _touch_button_at(touch_ui) == "weapon":
@@ -640,7 +652,7 @@ func _update_touch_controls() -> void:
 		var point: Vector2 = touch_pos
 		if int(touch_id) == movement_touch_id:
 			var stick_center: Vector2 = _touch_layout()["stick"]
-			touch_move_vector = (point - stick_center).limit_length(66.0) / 66.0
+			touch_move_vector = (point - stick_center).limit_length(58.0) / 58.0
 			touch_move = touch_move_vector.x
 		elif _touch_button_at(point) == "fire": touch_fire = true
 		elif _touch_button_at(point) == "jump": touch_jump = true
@@ -648,18 +660,18 @@ func _update_touch_controls() -> void:
 
 func _touch_layout() -> Dictionary:
 	return {
-		"stick":Vector2(130.0,H-118.0),
-		"weapon":Vector2(690.0,H-88.0),
-		"reload":Vector2(800.0,H-88.0),
-		"fire":Vector2(W-225.0,H-112.0),
-		"jump":Vector2(W-105.0,H-91.0),
-		"jet":Vector2(W-105.0,H-218.0)
+		"stick":Vector2(132.0,H-118.0),
+		"weapon":Vector2(692.0,H-86.0),
+		"reload":Vector2(796.0,H-86.0),
+		"fire":Vector2(W-224.0,H-116.0),
+		"jump":Vector2(W-96.0,H-96.0),
+		"jet":Vector2(W-96.0,H-208.0)
 	}
 
 func _touch_button_at(point: Vector2) -> String:
 	var layout: Dictionary = _touch_layout()
 	for button_name in ["weapon","reload","fire","jump","jet"]:
-		var radius: float = 70.0 if button_name == "fire" else 48.0
+		var radius: float = 68.0 if button_name == "fire" else (50.0 if button_name in ["jump","jet"] else 46.0)
 		if point.distance_to(layout[button_name]) <= radius:
 			return button_name
 	return ""
@@ -1053,7 +1065,7 @@ func _start_battle_royale_host() -> void:
 		remote_players[key].pos = Vector2(remote_spawn.x,_ground_surface_y(remote_spawn.x)-20.0)
 	match_running = true
 	_rpc_start_match.rpc(1, true)
-	net_status = "Private Battle Royale in progress • 8-player room"
+	net_status = "Private Battle Royale in progress | 8-player room"
 	_send_host_heartbeat()
 
 func _configure_battle_royale_arena() -> void:
@@ -1576,13 +1588,15 @@ func _update_game(delta: float) -> void:
 			else:
 				for e in enemies:
 					if e.dead: continue
-					var hit_radius: float = 68.0 if bool(e.get("boss", false)) else 36.0
-					if b.pos.distance_to(e.pos + Vector2(0,-12)) < hit_radius:
+					var is_boss_target: bool = bool(e.get("boss", false))
+					var hit_center: Vector2 = e.pos + Vector2(0, -24.0 if is_boss_target else -12.0)
+					var hit_radius: float = 54.0 if is_boss_target else 34.0
+					if b.pos.distance_to(hit_center) < hit_radius:
 						damage_dealt += minf(float(b.damage),maxf(0.0,float(e.health)))
 						shots_hit += 1
 						e.health -= b.damage
 						e.flash = 0.18
-						_spawn_hit_sparks(e.pos + Vector2(0,-13))
+						_spawn_hit_sparks(hit_center)
 						b.life = 0
 						if e.health <= 0:
 							e.dead = true
@@ -1866,28 +1880,54 @@ func _notify(text: String) -> void:
 	ui_notice = text
 	ui_notice_timer = 4.0
 
+func _settings_slider_row_y(index: int) -> float:
+	return 192.0 + float(index) * 48.0
+
+func _settings_slider_hit_rect(index: int) -> Rect2:
+	return Rect2(592.0, _settings_slider_row_y(index) - 6.0, 306.0, 32.0)
+
+func _settings_toggle_rect(col: int, row: int) -> Rect2:
+	return Rect2(320.0 + float(col) * 332.0, 414.0 + float(row) * 54.0, 308.0, 42.0)
+
+func _settings_back_rect() -> Rect2:
+	return Rect2(445.0, 590.0, 390.0, 44.0)
+
+func _pause_button_rect(index: int) -> Rect2:
+	return Rect2(445.0, 260.0 + float(index) * 62.0, 390.0, 48.0)
+
+func _finish_button_rect(index: int, total: int) -> Rect2:
+	var start_y: float = 432.0 if total >= 3 else 456.0
+	return Rect2(445.0, start_y + float(index) * 58.0, 390.0, 46.0)
+
+func _connecting_cancel_rect() -> Rect2:
+	return Rect2(445.0, 424.0, 390.0, 46.0)
+
+func _lobby_back_rect() -> Rect2:
+	return Rect2(1070.0, 44.0, 140.0, 38.0)
+
+func _lobby_action_rect(col: int) -> Rect2:
+	return Rect2(100.0 + float(col) * 366.0, 492.0, 348.0, 44.0)
+
 func _handle_click(point: Vector2) -> void:
 	if screen == "settings":
-		if point.y >= 210 and point.y <= 238 and point.x >= 640 and point.x <= 900:
-			_set_audio_level("music",(point.x-644.0)/252.0)
-		elif point.y >= 268 and point.y <= 296 and point.x >= 640 and point.x <= 900:
-			_set_audio_level("shooting",(point.x-644.0)/252.0)
-		elif point.y >= 326 and point.y <= 354 and point.x >= 640 and point.x <= 900:
-			_set_audio_level("explosions",(point.x-644.0)/252.0)
-		elif point.y >= 384 and point.y <= 412 and point.x >= 640 and point.x <= 900:
-			_set_audio_level("environment",(point.x-644.0)/252.0)
-		elif point.y >= 448 and point.y <= 490:
-			if point.x >= 320 and point.x <= 620: audio_muted = not audio_muted
-			elif point.x >= 660 and point.x <= 960: screen_shake_enabled = not screen_shake_enabled
+		var slider_categories: Array[String] = ["music", "shooting", "explosions", "environment"]
+		for i in slider_categories.size():
+			if _settings_slider_hit_rect(i).has_point(point):
+				_set_audio_level(slider_categories[i], (point.x - 604.0) / 282.0)
+				return
+		if _settings_toggle_rect(0, 0).has_point(point):
+			audio_muted = not audio_muted
 			_save_audio_settings()
-		elif point.y >= 496 and point.y <= 538:
-			if point.x >= 320 and point.x <= 620:
-				_toggle_fullscreen()
-			elif point.x >= 660 and point.x <= 960:
-				touch_controls_preview = not touch_controls_preview
-				show_touch_controls = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() or touch_controls_preview
-				_save_audio_settings()
-		elif point.y >= 612 and point.y <= 650 and point.x >= 445 and point.x <= 835:
+		elif _settings_toggle_rect(1, 0).has_point(point):
+			screen_shake_enabled = not screen_shake_enabled
+			_save_audio_settings()
+		elif _settings_toggle_rect(0, 1).has_point(point):
+			_toggle_fullscreen()
+		elif _settings_toggle_rect(1, 1).has_point(point):
+			touch_controls_preview = not touch_controls_preview
+			show_touch_controls = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() or touch_controls_preview
+			_save_audio_settings()
+		elif _settings_back_rect().has_point(point):
 			_save_profile()
 			screen = settings_return_screen
 	elif screen == "menu":
@@ -1902,6 +1942,10 @@ func _handle_click(point: Vector2) -> void:
 			screen = "settings"
 		elif _menu_button_rect(3).has_point(point): get_tree().quit()
 	elif screen == "lobby":
+		if _lobby_back_rect().has_point(point):
+			if net_active: _leave_network()
+			else: screen = "menu"
+			return
 		for tab_index in 4:
 			if _lobby_tab_rect(tab_index).has_point(point):
 				lobby_tab = ["browse","host","direct","room"][tab_index]
@@ -1909,11 +1953,11 @@ func _handle_click(point: Vector2) -> void:
 				elif lobby_tab == "room" and not net_active: net_status = "Not connected. Create or join a room first."
 				return
 		if lobby_tab == "browse":
-			if point.x >= 845 and point.x <= 1175 and point.y >= 615 and point.y <= 645:
+			if Rect2(838,580,330,40).has_point(point):
 				_refresh_room_list()
-			elif point.x >= 845 and point.x <= 1175 and point.y >= 570 and point.y <= 608:
+			elif Rect2(838,530,330,40).has_point(point):
 				_join_by_code()
-			elif point.x >= 845 and point.x <= 1175 and point.y >= 470 and point.y <= 512:
+			elif Rect2(838,430,330,40).has_point(point):
 				_join_selected_room()
 			else:
 				for room_index in mini(room_list.size(),5):
@@ -1922,81 +1966,81 @@ func _handle_click(point: Vector2) -> void:
 						room_list_status = "Selected %s." % str(selected_room.get("name","room"))
 						return
 		elif lobby_tab == "host":
-			if point.x >= 100 and point.x <= 400 and point.y >= 510 and point.y <= 550:
+			if _lobby_action_rect(0).has_point(point):
 				if not net_active or net_host:
 					match_mode = "battle_royale" if match_mode == "campaign" else "campaign"
 					net_status = "Private Battle Royale selected." if match_mode == "battle_royale" else "Campaign co-op selected."
 					_broadcast_room_roster()
 					_send_host_heartbeat()
-			elif point.x >= 420 and point.x <= 720 and point.y >= 510 and point.y <= 550:
+			elif _lobby_action_rect(1).has_point(point):
 				if (not net_active or net_host) and match_mode == "campaign":
 					selected_level = posmod(selected_level + 1, LEVELS.size())
 					net_status = "Co-op mission set to %s." % LEVELS[selected_level].name
 					_broadcast_room_roster()
 					_send_host_heartbeat()
-			elif point.x >= 740 and point.x <= 1040 and point.y >= 510 and point.y <= 552:
+			elif _lobby_action_rect(2).has_point(point):
 				if not net_host: _host_create_room()
-			elif point.x >= 740 and point.x <= 1040 and point.y >= 562 and point.y <= 600:
+			elif Rect2(832,548,168,44).has_point(point):
 				if net_host: _host_start_match()
-			elif point.x >= 740 and point.x <= 1040 and point.y >= 608 and point.y <= 640:
+			elif Rect2(1012,548,168,44).has_point(point):
 				if net_host: _leave_network()
 		elif lobby_tab == "direct":
-			if point.x >= 500 and point.x <= 740 and point.y >= 436 and point.y <= 484:
+			if Rect2(390,442,242,44).has_point(point):
 				_client_join_room("",-1,"player")
-			elif point.x >= 760 and point.x <= 1000 and point.y >= 436 and point.y <= 484:
+			elif Rect2(648,442,242,44).has_point(point):
 				_client_join_room("",-1,"spectator")
-			elif point.x >= 500 and point.x <= 1000 and point.y >= 506 and point.y <= 546:
+			elif Rect2(390,502,500,44).has_point(point):
 				_leave_network()
 		else:
 			if not net_active:
-				if point.x >= 490 and point.x <= 790 and point.y >= 380 and point.y <= 426:
+				if Rect2(490,392,300,46).has_point(point):
 					lobby_tab = "browse"
 					_refresh_room_list()
 			elif net_host:
-				if point.x >= 100 and point.x <= 400 and point.y >= 510 and point.y <= 550:
+				if _lobby_action_rect(0).has_point(point):
 					match_mode = "battle_royale" if match_mode == "campaign" else "campaign"
 					net_status = "Private Battle Royale selected." if match_mode == "battle_royale" else "Campaign co-op selected."
 					_broadcast_room_roster()
 					_send_host_heartbeat()
-				elif point.x >= 420 and point.x <= 720 and point.y >= 510 and point.y <= 550:
+				elif _lobby_action_rect(1).has_point(point):
 					if match_mode == "campaign":
 						selected_level = posmod(selected_level + 1, LEVELS.size())
 						net_status = "Co-op mission set to %s." % LEVELS[selected_level].name
 						_broadcast_room_roster()
 						_send_host_heartbeat()
-				elif point.x >= 740 and point.x <= 1040 and point.y >= 510 and point.y <= 552:
+				elif _lobby_action_rect(2).has_point(point):
 					_host_start_match()
-				elif point.x >= 740 and point.x <= 1040 and point.y >= 562 and point.y <= 600:
+				elif Rect2(832,548,348,44).has_point(point):
 					_leave_network()
-			elif point.x >= 740 and point.x <= 1040 and point.y >= 510 and point.y <= 552:
+			elif _lobby_action_rect(2).has_point(point):
 				_leave_network()
 	elif screen == "connecting":
-		if point.y >= 520 and point.y <= 575 and point.x >= 445 and point.x <= 835: _leave_network()
+		if _connecting_cancel_rect().has_point(point): _leave_network()
 	elif screen == "pause":
-		if point.x > 440 and point.x < 840 and point.y > 235 and point.y < 300:
+		if _pause_button_rect(0).has_point(point):
 			if net_active and not net_host and not local_paused:
 				net_status = "The host controls shared pause."
 			else:
 				local_paused = false
 				screen = "playing"
-		elif point.x > 440 and point.x < 840 and point.y > 300 and point.y < 365:
+		elif _pause_button_rect(1).has_point(point):
 			settings_return_screen = "pause"
 			screen = "settings"
-		elif point.x > 440 and point.x < 840 and point.y > 365 and point.y < 430:
+		elif _pause_button_rect(2).has_point(point):
 			if net_active: _leave_network()
 			else: screen = "menu"
-		elif point.x > 440 and point.x < 840 and point.y > 430 and point.y < 500: get_tree().quit()
+		elif _pause_button_rect(3).has_point(point): get_tree().quit()
 	elif screen == "victory":
 		if match_mode == "battle_royale":
-			if point.x > 440 and point.x < 840 and point.y > 470 and point.y < 522:
+			if _finish_button_rect(0, 2).has_point(point):
 				if net_active and net_host: _host_start_match()
 				elif net_active: _notify("Waiting for the host to start the rematch.")
 				else: screen = "menu"
-			elif point.x > 440 and point.x < 840 and point.y > 532 and point.y < 584:
+			elif _finish_button_rect(1, 2).has_point(point):
 				if net_active: _leave_network()
 				else: screen = "menu"
 		else:
-			if point.x > 440 and point.x < 840 and point.y > 430 and point.y < 482:
+			if _finish_button_rect(0, 3).has_point(point):
 				if net_active and net_host:
 					if level_index < LEVELS.size()-1:
 						selected_level = level_index + 1
@@ -2005,23 +2049,23 @@ func _handle_click(point: Vector2) -> void:
 				elif net_active: _notify("Waiting for the host to advance the co-op campaign.")
 				elif level_index < LEVELS.size()-1: _start_level(level_index + 1)
 				else: screen = "menu"
-			elif point.x > 440 and point.x < 840 and point.y > 492 and point.y < 544:
+			elif _finish_button_rect(1, 3).has_point(point):
 				if net_active and net_host:
 					selected_level = level_index
 					_host_start_match()
 				elif net_active: _notify("Waiting for the host to replay this mission.")
 				else: _start_level(level_index)
-			elif point.x > 440 and point.x < 840 and point.y > 554 and point.y < 606:
+			elif _finish_button_rect(2, 3).has_point(point):
 				if net_active: _leave_network()
 				else: screen = "menu"
 	elif screen == "gameover":
-		if point.x > 440 and point.x < 840 and point.y > 470 and point.y < 522:
+		if _finish_button_rect(0, 2).has_point(point):
 			if net_active and net_host:
 				selected_level = level_index
 				_host_start_match()
 			elif net_active: _notify("Waiting for the host to retry the mission.")
 			else: _start_level(level_index)
-		elif point.x > 440 and point.x < 840 and point.y > 532 and point.y < 584:
+		elif _finish_button_rect(1, 2).has_point(point):
 			if net_active: _leave_network()
 			else: screen = "menu"
 
@@ -2044,7 +2088,7 @@ func _draw() -> void:
 		draw_set_transform(ui_offset, 0.0, Vector2(ui_scale,ui_scale))
 		_draw_hud()
 		if screen == "playing" and level_transition_alpha > 0.0:
-			draw_rect(Rect2(0,0,W,H),Color(0.025,0.035,0.045,level_transition_alpha))
+			draw_rect(_full_ui_rect(),Color(0.025,0.035,0.045,level_transition_alpha))
 		if screen == "pause": _draw_pause_menu()
 		elif screen == "victory": _draw_finish_screen(true)
 		elif screen == "gameover": _draw_finish_screen(false)
@@ -2080,83 +2124,87 @@ func _draw_notice() -> void:
 	draw_string(ui_font,rect.position+Vector2(0,25),ui_notice,HORIZONTAL_ALIGNMENT_CENTER,rect.size.x,15,Color("f2e5c9"))
 
 func _draw_corner_logo() -> void:
-	if corner_logo == null: return
-	var logo_rect := Rect2(16.0,15.0,50.0,50.0)
+	if corner_logo == null or screen == "menu": return
+	var logo_rect := Rect2(18.0,17.0,50.0,50.0)
 	draw_circle(logo_rect.get_center(),27.0,Color(0.015,0.035,0.035,0.34))
 	draw_texture_rect(corner_logo,logo_rect,false,Color(1.0,1.0,1.0,0.92))
 
 func _draw_pause_menu() -> void:
 	var host_has_paused: bool = net_active and not net_host and not local_paused
 	var title: String = "PAUSED ON THIS DEVICE" if local_paused else ("HOST PAUSED" if host_has_paused else "PAUSED")
-	_panel(title)
-	_button(Rect2(445,235,390,52), "WAITING FOR HOST" if host_has_paused else "RESUME", not host_has_paused)
-	_button(Rect2(445,300,390,52), "SETTINGS", false)
-	_button(Rect2(445,365,390,52), "LEAVE ROOM" if net_active else "MAIN MENU", false)
-	_button(Rect2(445,430,390,52), "QUIT GAME", false)
+	_panel(title, Rect2(390,174,500,372))
+	_button(_pause_button_rect(0), "WAITING FOR HOST" if host_has_paused else "RESUME", not host_has_paused)
+	_button(_pause_button_rect(1), "SETTINGS", false)
+	_button(_pause_button_rect(2), "LEAVE ROOM" if net_active else "MAIN MENU", false)
+	_button(_pause_button_rect(3), "QUIT GAME", false)
 
 func _draw_finish_screen(victory: bool) -> void:
 	var battle_royale: bool = match_mode == "battle_royale"
 	var title: String = "MISSION COMPLETE" if victory and not battle_royale else ("BATTLE ROYALE CHAMPION" if victory else ("ELIMINATED" if battle_royale else "MISSION FAILED"))
 	var accent: Color = Color("e9b24f") if victory else Color("e2675a")
-	draw_rect(Rect2(0,0,W,H),Color(0.02,0.035,0.042,0.82),true)
+	var full: Rect2 = _full_ui_rect()
+	draw_rect(full,Color(0.02,0.035,0.042,0.82),true)
 	if victory:
 		for i in 34:
-			var confetti_x: float = fposmod(float(i)*139.0+sin(finish_time*1.5+float(i))*22.0,W)
-			var confetti_y: float = fposmod(float(i)*79.0+finish_time*(26.0+float(i%5)*6.0),H+20.0)-10.0
+			var confetti_x: float = full.position.x + fposmod(float(i)*139.0+sin(finish_time*1.5+float(i))*22.0,full.size.x)
+			var confetti_y: float = full.position.y + fposmod(float(i)*79.0+finish_time*(26.0+float(i%5)*6.0),full.size.y+20.0)-10.0
 			var confetti_color: Color = [Color("f0b94f"),Color("78d4bd"),Color("e97e5e"),Color("d9e6d4")][i%4]
-			draw_set_transform(Vector2(confetti_x,confetti_y),sin(finish_time*2.0+float(i))*0.3,Vector2.ONE)
+			draw_set_transform(ui_offset+Vector2(confetti_x,confetti_y)*ui_scale,sin(finish_time*2.0+float(i))*0.3,Vector2(ui_scale,ui_scale))
 			draw_rect(Rect2(-3,-7,6,14),Color(confetti_color.r,confetti_color.g,confetti_color.b,0.52),true)
 		draw_set_transform(ui_offset,0.0,Vector2(ui_scale,ui_scale))
 	else:
 		draw_circle(Vector2(W*0.5,H*0.45),430.0,Color(0.38,0.10,0.08,0.12))
-	var card := Rect2(330,42,620,646)
+	var card := Rect2(330,36,620,648)
 	draw_rect(card.grow(14),Color(0,0,0,0.34),true)
 	draw_rect(card,Color("111c20"),true)
 	draw_rect(card,Color("52665f"),false,1.0)
-	draw_rect(Rect2(card.position,Vector2(card.size.x,7)),accent,true)
+	draw_rect(Rect2(card.position,Vector2(card.size.x,6)),accent,true)
 	draw_rect(Rect2(card.position+Vector2(18,18),card.size-Vector2(36,36)),Color(0.07,0.11,0.12,0.72),false,1.0)
-	draw_string(ui_font,Vector2(360,96),("BATTLE ROYALE REPORT" if battle_royale else "MISSION REPORT  /  %02d OF %02d" % [level_index+1,LEVELS.size()]),HORIZONTAL_ALIGNMENT_CENTER,560,13,Color("9eafa5"))
-	draw_string(ui_font,Vector2(350,143),title,HORIZONTAL_ALIGNMENT_CENTER,580,36,Color("f7e6c2"))
-	draw_string(ui_font,Vector2(370,172),("WARZONE ARENA" if battle_royale else LEVELS[level_index].name),HORIZONTAL_ALIGNMENT_CENTER,540,16,accent)
+	draw_string(ui_font,Vector2(370,82),("BATTLE ROYALE REPORT" if battle_royale else "MISSION REPORT  |  %02d OF %02d" % [level_index+1,LEVELS.size()]),HORIZONTAL_ALIGNMENT_CENTER,540,13,Color("9eafa5"))
+	draw_string(ui_font,Vector2(350,124),title,HORIZONTAL_ALIGNMENT_CENTER,580,34,Color("f7e6c2"))
+	draw_string(ui_font,Vector2(370,152),("WARZONE ARENA" if battle_royale else LEVELS[level_index].name),HORIZONTAL_ALIGNMENT_CENTER,540,16,accent)
 	var stars: int = 0
 	if not battle_royale:
 		stars = 1 + int(score >= 650) + int(score >= 1400)
 		if not victory: stars = 0
 	var medal_word: String = "ELITE PERFORMANCE" if stars == 3 else ("MISSION DISTINCTION" if stars == 2 else ("MISSION CLEARED" if victory else "SQUAD LOST"))
-	draw_string(ui_font,Vector2(440,204),medal_word,HORIZONTAL_ALIGNMENT_CENTER,400,13,Color("b8c9bd"))
+	draw_string(ui_font,Vector2(440,182),medal_word,HORIZONTAL_ALIGNMENT_CENTER,400,13,Color("b8c9bd"))
 	if not battle_royale:
 		for i in 3:
 			var medal_color: Color = Color("ffc64e") if i < stars else Color("46524f")
-			if i < stars: draw_circle(Vector2(580.0+float(i)*60.0,236.0),24.0,Color(1.0,0.73,0.25,0.09))
-			_draw_star(Vector2(580.0+float(i)*60.0,236.0),19.0,8.5,medal_color)
+			if i < stars: draw_circle(Vector2(580.0+float(i)*60.0,216.0),22.0,Color(1.0,0.73,0.25,0.09))
+			_draw_star(Vector2(580.0+float(i)*60.0,216.0),18.0,8.0,medal_color)
 	else:
-		draw_string(ui_font,Vector2(440,232),"LOCAL RATING  %d" % battle_royale_rating,HORIZONTAL_ALIGNMENT_CENTER,400,18,Color("f0d291"))
+		draw_string(ui_font,Vector2(440,222),"LOCAL RATING  %d" % battle_royale_rating,HORIZONTAL_ALIGNMENT_CENTER,400,18,Color("f0d291"))
 	var accuracy: float = (float(shots_hit)/float(maxi(1,shots_fired)))*100.0
 	var stat_labels: Array[String] = ["SCORE","ELIMINATIONS","MISSION TIME","ACCURACY","DAMAGE DEALT","DEATHS"]
 	var stat_values: Array[String] = ["%05d" % score,"%02d" % kills,_format_elapsed(level_elapsed),"%d%%" % int(accuracy),"%d" % int(damage_dealt),"%d" % player_deaths]
 	if battle_royale:
 		stat_labels = ["PLACEMENT","ELIMINATIONS","SURVIVAL TIME","ACCURACY","DAMAGE DEALT","RATING"]
 		stat_values = [("#1" if victory else "OUT"),"%02d" % kills,_format_elapsed(level_elapsed),"%d%%" % int(accuracy),"%d" % int(damage_dealt),"%d" % battle_royale_rating]
-	var stat_x := [374.0,557.0,740.0]
+	var stat_x := [370.0,555.0,740.0]
 	for i in 6:
 		var column: int = i%3
 		var row: int = floori(float(i)/3.0)
-		var tile := Rect2(stat_x[column],258.0+float(row)*82.0,162,74)
+		var tile := Rect2(stat_x[column],252.0+float(row)*82.0,170.0,70.0)
 		draw_rect(tile,Color("202d30"),true)
 		draw_rect(tile,Color("53625e"),false,1.0)
-		draw_string(ui_font,Vector2(tile.position.x+5,tile.position.y+23),stat_labels[i],HORIZONTAL_ALIGNMENT_CENTER,152,10,Color("9faf9f"))
-		draw_string(ui_font,Vector2(tile.position.x+5,tile.position.y+59),stat_values[i],HORIZONTAL_ALIGNMENT_CENTER,152,22,Color("f1e4c6"))
+		draw_string(ui_font,Vector2(tile.position.x+6,tile.position.y+22),stat_labels[i],HORIZONTAL_ALIGNMENT_CENTER,158,12,Color("9faf9f"))
+		draw_string(ui_font,Vector2(tile.position.x+6,tile.position.y+54),stat_values[i],HORIZONTAL_ALIGNMENT_CENTER,158,22,Color("f1e4c6"))
 	if battle_royale:
-		_button(Rect2(445,470,390,52),"REMATCH" if (not net_active or net_host) else "WAITING FOR HOST",not net_active or net_host)
-		_button(Rect2(445,532,390,52),"LEAVE MATCH",false)
+		_button(_finish_button_rect(0, 2),"REMATCH" if (not net_active or net_host) else "WAITING FOR HOST",not net_active or net_host)
+		_button(_finish_button_rect(1, 2),"LEAVE MATCH",false)
 	else:
 		var next_action: String = "WAIT FOR HOST" if net_active and not net_host else ("NEXT MISSION" if level_index < LEVELS.size()-1 else "RETURN TO MENU")
 		var replay_action: String = "WAIT FOR HOST" if net_active and not net_host else "REPLAY MISSION"
-		var next_y: float = 432.0 if victory else 470.0
-		_button(Rect2(445,next_y,390,52),next_action if victory else ("RETRY MISSION" if (not net_active or net_host) else "WAIT FOR HOST"),true)
-		if victory: _button(Rect2(445,492,390,52),replay_action,false)
-		_button(Rect2(445,554 if victory else 532,390,52),"MAIN MENU" if not net_active else "LEAVE ROOM",false)
-	draw_string(ui_font,Vector2(390,665),"SHOTS %d  •  HITS %d  •  DAMAGE TAKEN %d" % [shots_fired,shots_hit,int(damage_taken)],HORIZONTAL_ALIGNMENT_CENTER,500,11,Color("8fa198"))
+		if victory:
+			_button(_finish_button_rect(0, 3),next_action,true)
+			_button(_finish_button_rect(1, 3),replay_action,false)
+			_button(_finish_button_rect(2, 3),"MAIN MENU" if not net_active else "LEAVE ROOM",false)
+		else:
+			_button(_finish_button_rect(0, 2),"RETRY MISSION" if (not net_active or net_host) else "WAIT FOR HOST",true)
+			_button(_finish_button_rect(1, 2),"MAIN MENU" if not net_active else "LEAVE ROOM",false)
+	draw_string(ui_font,Vector2(370,656),"SHOTS %d  |  HITS %d  |  DAMAGE TAKEN %d" % [shots_fired,shots_hit,int(damage_taken)],HORIZONTAL_ALIGNMENT_CENTER,540,12,Color("8fa198"))
 
 func _draw_star(center: Vector2, outer_radius: float, inner_radius: float, color: Color) -> void:
 	var points := PackedVector2Array()
@@ -2265,8 +2313,6 @@ func _draw_world() -> void:
 		var zone_color: Color = Color("64e5dc") if battle_royale_elapsed < 22.0 else Color("ff795e")
 		draw_arc(battle_royale_zone_center, battle_royale_zone_radius, 0.0, TAU, 96, Color(zone_color.r,zone_color.g,zone_color.b,0.20), 22.0)
 		draw_arc(battle_royale_zone_center, battle_royale_zone_radius, 0.0, TAU, 96, zone_color, 4.0)
-		var zone_status: String = "ZONE SHRINKS IN %02d" % maxi(0,int(22.0-battle_royale_elapsed)) if battle_royale_elapsed < 22.0 else "SAFE ZONE CLOSING"
-		draw_string(ui_font,Vector2(camera_x+_view_size().x*0.5-105,116),zone_status,HORIZONTAL_ALIGNMENT_CENTER,210,14,zone_color)
 	# Sweeping searchlights on night operations and hot industrial glow on foundry.
 	if level_index in [3,4,8,9]:
 		for i in 4:
@@ -2429,7 +2475,10 @@ func _draw_world() -> void:
 	if match_mode != "battle_royale": _draw_extraction_beacon(clock)
 	# Pickups
 	for item in pickups:
-		draw_circle(item.pos, 14, Color("f1ca57")); draw_rect(Rect2(item.pos.x-8,item.pos.y-5,16,10), Color("454a38")); draw_string(ui_font, item.pos+Vector2(-5,5), "+", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color.WHITE)
+		draw_circle(item.pos, 14, Color("f1ca57"))
+		draw_rect(Rect2(item.pos.x-9,item.pos.y-6,18,12), Color("3c4534"), true)
+		draw_rect(Rect2(item.pos.x-5,item.pos.y-1.5,10,3), Color("fff6dc"), true)
+		draw_rect(Rect2(item.pos.x-1.5,item.pos.y-5,3,10), Color("fff6dc"), true)
 	for effect in effects:
 		draw_circle(effect.pos, 2.2 + (1.0 - effect.life) * 5.0, effect.color)
 	for b in bullets:
@@ -2442,8 +2491,8 @@ func _draw_world() -> void:
 		var is_boss: bool = bool(e.get("boss", false))
 		_draw_soldier(e.pos, e.dir, true, e.advanced, e.health / e.max_health, int(e.variant), e.flash > 0.0, is_boss)
 		if float(e.get("muzzle", 0.0)) > 0.0:
-			var muzzle_at: Vector2 = e.pos + Vector2(e.dir * (58.0 if is_boss else 31.0), -23.0 if is_boss else -18.0)
-			draw_circle(muzzle_at, 12.0 if is_boss else 8.0, Color(1.0,0.42,0.12,0.25))
+			var muzzle_at: Vector2 = e.pos + Vector2(e.dir * (52.0 if is_boss else 30.0), -26.0 if is_boss else -18.0)
+			draw_circle(muzzle_at, 11.0 if is_boss else 8.0, Color(1.0,0.42,0.12,0.25))
 			draw_colored_polygon(PackedVector2Array([muzzle_at,muzzle_at+Vector2(e.dir*20,-5),muzzle_at+Vector2(e.dir*12,2)]),Color("ffe39a"))
 	for peer_key in remote_players.keys():
 		var squadmate: Dictionary = remote_players[peer_key]
@@ -2456,11 +2505,12 @@ func _draw_world() -> void:
 	if net_active:
 		draw_rect(Rect2(player.pos.x-53,player.pos.y-63,106,18),Color(0.04,0.07,0.08,0.72),true)
 		draw_string(ui_font,player.pos+Vector2(-50,-49),network_player_name,HORIZONTAL_ALIGNMENT_CENTER,100,13,Color("78c7ff"))
-	if Input.is_key_pressed(KEY_SHIFT) and player.fuel > 0:
+	if (Input.is_key_pressed(KEY_SHIFT) or touch_jet) and player.fuel > 0:
+		var jet_x: float = -13.0 * player.facing
 		var flame_len: float = 18.0 + sin(jet_fx) * 6.0
-		draw_circle(player.pos + Vector2(-4, 16), 12.0 + sin(jet_fx) * 2.0, Color(1.0,0.36,0.08,0.22))
-		draw_colored_polygon(PackedVector2Array([player.pos+Vector2(-11,8),player.pos+Vector2(-2,flame_len+13),player.pos+Vector2(5,8)]), Color("ff8a2f"))
-		draw_colored_polygon(PackedVector2Array([player.pos+Vector2(-7,8),player.pos+Vector2(-2,flame_len),player.pos+Vector2(1,8)]), Color("fff0a2"))
+		draw_circle(player.pos + Vector2(jet_x, 16), 12.0 + sin(jet_fx) * 2.0, Color(1.0,0.36,0.08,0.22))
+		draw_colored_polygon(PackedVector2Array([player.pos+Vector2(jet_x-7,9),player.pos+Vector2(jet_x,flame_len+14),player.pos+Vector2(jet_x+7,9)]), Color("ff8a2f"))
+		draw_colored_polygon(PackedVector2Array([player.pos+Vector2(jet_x-4,9),player.pos+Vector2(jet_x,flame_len+2),player.pos+Vector2(jet_x+4,9)]), Color("fff0a2"))
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 func _draw_rock_platform(platform: Rect2, platform_index: int, clock: float) -> void:
@@ -2755,7 +2805,7 @@ func _draw_player_character(pos: Vector2, facing: float, hp: float, weapon_overr
 	var flip: float = -1.0 if facing < 0.0 else 1.0
 	var velocity: Vector2 = player["vel"] if weapon_override < 0 else velocity_override
 	var selected_weapon: int = weapon if weapon_override < 0 else clampi(weapon_override,0,WEAPON_NAMES.size()-1)
-	var airborne: bool = not player.grounded
+	var airborne: bool = (not player.grounded) if weapon_override < 0 else (absf(velocity.y) > 8.0)
 	var stride: float = sin(Time.get_ticks_msec() * 0.012) * 3.5 if absf(velocity.x) > 5.0 and not airborne else 0.0
 	var tuck: float = -4.0 if airborne else 0.0
 	draw_circle(pos + Vector2(0, 19), 14, Color(0.1,0.1,0.1,0.25))
@@ -2763,25 +2813,26 @@ func _draw_player_character(pos: Vector2, facing: float, hp: float, weapon_overr
 	draw_line(pos+Vector2(-11*flip+stride,15+tuck),pos+Vector2(-9*flip+stride,20+tuck),Color("31343a"),6)
 	draw_line(pos+Vector2(6*flip,3),pos+Vector2(11*flip-stride,15+tuck),Color("292d31"),7)
 	draw_line(pos+Vector2(11*flip-stride,15+tuck),pos+Vector2(13*flip-stride,20+tuck),Color("31343a"),6)
+	var pack_x: float = pos.x - 15.0 if flip > 0.0 else pos.x + 11.0
+	draw_rect(Rect2(pack_x,pos.y-3,4,13), Color("403f39"), true)
 	draw_rect(Rect2(pos.x-12,pos.y-3,24,19), Color("786c4b"), true)
 	draw_rect(Rect2(pos.x-10,pos.y+1,20,9), Color("5f583f"), true)
 	draw_rect(Rect2(pos.x-12,pos.y-3,24,3), Color("b2a071"), true)
 	draw_rect(Rect2(pos.x-8,pos.y+1,7,7), Color("d0b565"))
 	draw_line(pos+Vector2(-8,-2),pos+Vector2(5,13),Color("d7c69c"),2)
 	draw_line(pos+Vector2(8,-2),pos+Vector2(-5,13),Color("d7c69c"),2)
-	draw_rect(Rect2(pos.x-15,pos.y-3,4,13), Color("403f39"), true)
-	draw_circle(pos+Vector2(0,-18), 15, Color("e5b28a"))
-	draw_circle(pos+Vector2(-7,-20), 2.0, Color("ca9473"))
-	draw_arc(pos+Vector2(0,-19), 16, PI, TAU, 12, Color("332f2a"), 7)
-	draw_rect(Rect2(pos.x-14,pos.y-33,28,7), Color("485444"), true)
-	draw_rect(Rect2(pos.x-7,pos.y-38,14,7), Color("667253"), true)
+	draw_circle(pos+Vector2(0,-18), 14, Color("e5b28a"))
+	draw_circle(pos+Vector2(-6*flip,-20), 2.0, Color("ca9473"))
+	draw_arc(pos+Vector2(0,-19), 15, PI, TAU, 12, Color("332f2a"), 6)
+	draw_rect(Rect2(pos.x-14,pos.y-32,28,7), Color("485444"), true)
+	draw_rect(Rect2(pos.x-7,pos.y-37,14,7), Color("667253"), true)
 	draw_circle(pos+Vector2(5*flip,-17), 2.0, Color("232b2d"))
 	draw_line(pos+Vector2(3*flip,-11),pos+Vector2(7*flip,-10),Color("965f51"),1.5)
 	var aim: Vector2 = aim_override if aim_override.length() > 0.01 else last_mouse + Vector2(camera_x, 0.0) - pos + Vector2(0,13)
 	var gun_direction: Vector2 = aim.normalized() if aim.length() > 2.0 else Vector2(flip,0)
 	var gun_side: Vector2 = Vector2(-gun_direction.y,gun_direction.x)
 	var gun_start: Vector2 = pos + Vector2(6.0*flip,-8.0)
-	var gun_lengths: Array[float] = [24.0,32.0,27.0,43.0,34.0]
+	var gun_lengths: Array[float] = [24.0,32.0,27.0,42.0,34.0]
 	var gun_length: float = gun_lengths[selected_weapon]
 	var gun_end: Vector2 = gun_start + gun_direction * gun_length
 	draw_line(gun_start,gun_end,Color("252b2d"),8 if selected_weapon in [1,4] else 6)
@@ -2798,34 +2849,36 @@ func _draw_player_character(pos: Vector2, facing: float, hp: float, weapon_overr
 		draw_colored_polygon(PackedVector2Array([gun_end,gun_end+gun_direction*19+gun_side*4,gun_end+gun_side*2]),Color("fff0a0"))
 
 func _draw_enemy_character(pos: Vector2, facing: float, hp: float, variant: int, advanced: bool, damaged: bool, boss: bool = false) -> void:
-	# Each class has its own silhouette, scale, face, gear and signature accessory.
-	var kinds: Array[float] = [0.82, 1.28, 0.91, 1.04, 1.12]
+	# Normalized class proportions keep all enemies cohesive and grounded on terrain.
+	var kinds: Array[float] = [0.92, 1.12, 0.96, 1.00, 1.06]
 	var kind: int = posmod(variant, kinds.size())
-	var size: float = kinds[kind] * (2.25 if boss else (1.14 if advanced else 1.0))
+	var size: float = 1.65 if boss else (kinds[kind] * (1.08 if advanced else 1.0))
 	var flip: float = -1.0 if facing < 0.0 else 1.0
 	var uniform: Color = ENEMY_UNIFORMS[kind]
 	if advanced: uniform = Color("713d49")
 	if boss: uniform = Color("492d39")
 	var skin: Color = ENEMY_SKINS[kind]
 	var helmet: Color = Color("b83e44") if boss else uniform.darkened(0.34)
-	var center: Vector2 = pos
+	# Anchor boots (center.y + 20 * size) directly to terrain height (pos.y + 18).
+	var center: Vector2 = pos + Vector2(0.0, 18.0 - 20.0 * size)
 	var bob: float = sin(Time.get_ticks_msec()*0.009 + float(kind)) * 1.0
 	var stride: float = sin(Time.get_ticks_msec()*0.014 + float(kind)) * 3.0 * size
-	draw_circle(center+Vector2(0,18*size),14*size,Color(0.08,0.09,0.08,0.30))
+	draw_circle(Vector2(pos.x, pos.y + 18.0), 14.0 * size, Color(0.08,0.09,0.08,0.30))
 	# Different leg spacing and body widths make the classes readable at a glance.
-	var leg_spread: float = (9.0 if kind == 1 else 6.0) * size
+	var leg_spread: float = (8.5 if kind == 1 else 6.0) * size
 	draw_line(center+Vector2(-4*flip*size,5*size),center+Vector2(-leg_spread*flip+stride,16*size),Color("252a2e"),6.0*size)
 	draw_line(center+Vector2(-leg_spread*flip+stride,16*size),center+Vector2((-leg_spread-2)*flip+stride,20*size),Color("171c20"),6.0*size)
 	draw_line(center+Vector2(4*flip*size,5*size),center+Vector2(leg_spread*flip-stride,16*size),Color("252a2e"),6.0*size)
 	draw_line(center+Vector2(leg_spread*flip-stride,16*size),center+Vector2((leg_spread+2)*flip-stride,20*size),Color("171c20"),6.0*size)
 	# Backpacks and armor shapes vary by soldier class.
-	var body_width: float = [18.0,31.0,18.0,23.0,27.0][kind] * size
-	var body_height: float = [17.0,22.0,24.0,24.0,19.0][kind] * size
-	draw_rect(Rect2(center.x-body_width*0.5-5*size,center.y-1*size,7*size,14*size),helmet,true)
+	var body_width: float = [20.0,28.0,20.0,23.0,25.0][kind] * size
+	var body_height: float = [19.0,22.0,22.0,22.0,20.0][kind] * size
+	var pack_x: float = (center.x - body_width * 0.5 - 5.0 * size) if flip > 0.0 else (center.x + body_width * 0.5 - 2.0 * size)
+	draw_rect(Rect2(pack_x,center.y-1*size,7*size,14*size),helmet,true)
 	if kind == 1:
 		draw_rect(Rect2(center.x-body_width*0.5,center.y-5*size,body_width,body_height),uniform,true)
-		draw_circle(center+Vector2(-body_width*0.48,0),7*size,uniform.lightened(0.12))
-		draw_circle(center+Vector2(body_width*0.48,0),7*size,uniform.lightened(0.12))
+		draw_circle(center+Vector2(-body_width*0.46,0),6*size,uniform.lightened(0.12))
+		draw_circle(center+Vector2(body_width*0.46,0),6*size,uniform.lightened(0.12))
 	elif kind == 2:
 		draw_colored_polygon(PackedVector2Array([center+Vector2(-body_width*0.4,-5*size),center+Vector2(body_width*0.4,-5*size),center+Vector2(body_width*0.5,body_height*0.45),center+Vector2(0,body_height),center+Vector2(-body_width*0.5,body_height*0.45)]),uniform)
 	else:
@@ -2835,7 +2888,7 @@ func _draw_enemy_character(pos: Vector2, facing: float, hp: float, variant: int,
 		0: # Scout: bright scarf and a small shoulder radio.
 			draw_rect(Rect2(center.x-8*size,center.y-2*size,16*size,5*size),Color("52c1bd"),true)
 			draw_rect(Rect2(center.x+body_width*0.22,center.y-2*size,5*size,7*size),Color("30373a"),true)
-		1: # Heavy: layered chest plate and oversized shoulder guards.
+		1: # Heavy: layered chest plate and shoulder guards.
 			draw_rect(Rect2(center.x-10*size,center.y-1*size,20*size,12*size),Color("353b40"),true)
 			draw_line(center+Vector2(-8*size,4*size),center+Vector2(8*size,4*size),Color("d5a452"),3*size)
 		2: # Sniper: diagonal sling and a long weapon silhouette.
@@ -2850,25 +2903,25 @@ func _draw_enemy_character(pos: Vector2, facing: float, hp: float, variant: int,
 	if advanced:
 		draw_rect(Rect2(center.x-body_width*0.56,center.y-6*size,body_width*1.12,4*size),Color("e15c52"),true)
 	# Heads, hats, masks and advanced visor are also class-specific.
-	var head_radius: float = (13.0 if kind == 1 else (10.0 if kind == 2 else 12.0)) * size
+	var head_radius: float = (13.0 if kind == 1 else (11.0 if kind == 2 else 12.0)) * size
 	var head: Vector2 = center+Vector2(0,-18*size+bob)
 	if kind == 2:
-		draw_colored_polygon(PackedVector2Array([head+Vector2(-head_radius*1.3,-head_radius*0.1),head+Vector2(0,-head_radius*1.8),head+Vector2(head_radius*1.3,-head_radius*0.1),head+Vector2(head_radius,head_radius*1.6),head+Vector2(-head_radius,head_radius*1.6)]),helmet)
+		draw_colored_polygon(PackedVector2Array([head+Vector2(-head_radius*1.25,-head_radius*0.1),head+Vector2(0,-head_radius*1.6),head+Vector2(head_radius*1.25,-head_radius*0.1),head+Vector2(head_radius,head_radius*1.4),head+Vector2(-head_radius,head_radius*1.4)]),helmet)
 	else:
 		draw_circle(head,head_radius,skin)
 	if kind == 0:
 		draw_arc(head+Vector2(0,-2*size),head_radius*1.15,PI,TAU,12,helmet,5*size)
 		draw_circle(head+Vector2(0,-head_radius),3.0*size,Color("79c8bd"))
 	elif kind == 1:
-		draw_rect(Rect2(head.x-head_radius*1.5,head.y-head_radius*0.65,head_radius*3,head_radius*0.75),helmet,true)
-		draw_rect(Rect2(head.x-head_radius*1.7,head.y,head_radius*3.4,4*size),Color("252b30"),true)
+		draw_rect(Rect2(head.x-head_radius*1.35,head.y-head_radius*0.65,head_radius*2.7,head_radius*0.75),helmet,true)
+		draw_rect(Rect2(head.x-head_radius*1.5,head.y,head_radius*3.0,4*size),Color("252b30"),true)
 	elif kind == 2:
-		draw_arc(head,head_radius*1.35,PI,TAU,12,helmet,7*size)
+		draw_arc(head,head_radius*1.3,PI,TAU,12,helmet,6*size)
 	elif kind == 3:
 		draw_rect(Rect2(head.x-head_radius,head.y-head_radius*0.85,head_radius*2,head_radius*0.55),Color("e7e2ca"),true)
 		draw_rect(Rect2(head.x-2*size,head.y-head_radius*0.8,4*size,10*size),Color("c94e4c"),true)
 	else:
-		draw_colored_polygon(PackedVector2Array([head+Vector2(-head_radius*1.2,0),head+Vector2(-head_radius*0.6,-head_radius*1.5),head+Vector2(head_radius*1.2,-head_radius*0.9),head+Vector2(head_radius*1.1,0)]),helmet)
+		draw_colored_polygon(PackedVector2Array([head+Vector2(-head_radius*1.2,0),head+Vector2(-head_radius*0.6,-head_radius*1.45),head+Vector2(head_radius*1.2,-head_radius*0.85),head+Vector2(head_radius*1.1,0)]),helmet)
 	# Eye, face wrap, or illuminated elite visor.
 	if advanced:
 		draw_rect(Rect2(head.x-head_radius*0.8,head.y-2*size,head_radius*1.6,4*size),Color("ffd363"),true)
@@ -2878,118 +2931,157 @@ func _draw_enemy_character(pos: Vector2, facing: float, hp: float, variant: int,
 		draw_rect(Rect2(head.x-head_radius,head.y+2*size,head_radius*2,5*size),Color("333638"),true)
 	# Individual weapon silhouettes: heavy carbine, long sniper rifle, medical sidearm.
 	var aim_direction: Vector2 = Vector2(flip,0.0)
-	var weapon_length: float = [22.0,27.0,42.0,20.0,29.0][kind] * size
+	var weapon_length: float = [22.0,27.0,38.0,21.0,28.0][kind] * size
 	var gun_start: Vector2 = center+Vector2(7*flip*size,-7*size)
 	var gun_end: Vector2 = gun_start+aim_direction*weapon_length
-	draw_line(gun_start,gun_end,Color("20262a"),7.0*size if kind == 1 else 4.5*size)
+	draw_line(gun_start,gun_end,Color("20262a"),6.5*size if kind == 1 else 4.5*size)
 	draw_line(gun_start+Vector2(4*flip*size,-2*size),gun_end-Vector2(3*flip*size,-2*size),Color("9ba29b"),1.5*size)
 	if advanced:
-		draw_circle(gun_end,5.0*size,Color(1.0,0.35,0.2,0.35))
+		draw_circle(gun_end,4.5*size,Color(1.0,0.35,0.2,0.35))
 	if damaged:
 		draw_circle(center+Vector2(0,-8*size),body_width*0.65,Color(1.0,0.28,0.16,0.42))
-	# Persistent health bars make hits and remaining health visible; boss gets a banner bar.
+	# Persistent health bars sit consistently above the head; hp < 0 hides bar (title backdrop).
+	if hp < 0.0: return
+	var bar_top: float = head.y - head_radius * 1.5 - 10.0
 	if boss:
-		draw_rect(Rect2(center.x-66,center.y-108,132,13),Color("17191d"),true)
-		draw_rect(Rect2(center.x-63,center.y-105,126*clampf(hp,0.0,1.0),7),Color("ff594e") if hp > 0.3 else Color("ffb249"),true)
-		draw_string(ui_font,center+Vector2(-48,-115),"COMMANDER",HORIZONTAL_ALIGNMENT_LEFT,100,11,Color("ffe0b4"))
+		draw_rect(Rect2(center.x-66,bar_top-12,132,12),Color("17191d"),true)
+		draw_rect(Rect2(center.x-64,bar_top-10,128*clampf(hp,0.0,1.0),8),Color("ff594e") if hp > 0.3 else Color("ffb249"),true)
+		draw_string(ui_font,Vector2(center.x-66,bar_top-18),"COMMANDER",HORIZONTAL_ALIGNMENT_CENTER,132,12,Color("ffe0b4"))
 	else:
-		draw_rect(Rect2(center.x-17*size,center.y-43*size,34*size,5*size),Color("302d2c"))
-		draw_rect(Rect2(center.x-16*size,center.y-42*size,32*size*clampf(hp,0.0,1.0),3*size),Color("72e28b") if hp > 0.35 else Color("f06b58"))
+		var bar_w: float = 34.0 * size
+		draw_rect(Rect2(center.x-bar_w*0.5,bar_top,bar_w,5.0),Color("302d2c"),true)
+		draw_rect(Rect2(center.x-bar_w*0.5+1.0,bar_top+1.0,(bar_w-2.0)*clampf(hp,0.0,1.0),3.0),Color("72e28b") if hp > 0.35 else Color("f06b58"),true)
+
+func _hud_pause_button_rect() -> Rect2:
+	return Rect2(1206.0,12.0,58.0,60.0)
+
+func _weapon_slot_rect(index: int) -> Rect2:
+	return Rect2(762.0+float(index)*102.0,662.0,94.0,44.0)
+
+func _weapon_slot_at(point: Vector2) -> int:
+	for i in WEAPON_NAMES.size():
+		if _weapon_slot_rect(i).has_point(point): return i
+	return -1
 
 func _draw_hud() -> void:
-	draw_rect(Rect2(0,0,W,86),Color(0.045,0.075,0.082,0.90),true)
-	draw_rect(Rect2(0,84,W,2),Color(0.22,0.31,0.28,0.65),true)
+	var full: Rect2 = _full_ui_rect()
+	draw_rect(Rect2(full.position.x,0.0,full.size.x,86.0),Color(0.045,0.075,0.082,0.92),true)
+	draw_rect(Rect2(full.position.x,84.0,full.size.x,2.0),Color(0.22,0.31,0.28,0.68),true)
 	var mission_name: String = "WARZONE ARENA" if match_mode == "battle_royale" else LEVELS[level_index].name
-	draw_string(ui_font,Vector2(82,27),"BATTLE RUSH  /  %s" % mission_name,HORIZONTAL_ALIGNMENT_LEFT,320,15,Color("f5e4bd"))
+	draw_string(ui_font,Vector2(84,28),"BATTLE RUSH  |  %s" % mission_name,HORIZONTAL_ALIGNMENT_LEFT,324,15,Color("f5e4bd"))
 	var objective_text: String
 	if net_role == "spectator":
-		objective_text = "SPECTATING  •  %s" % str(player.get("name","RANGER")).to_upper()
+		objective_text = "SPECTATING  |  %s" % str(player.get("name","RANGER")).to_upper()
 	elif match_mode == "battle_royale":
-		objective_text = "LAST SOLDIER STANDING  •  %02d ALIVE" % _battle_royale_alive_count()
+		objective_text = "LAST SOLDIER STANDING  |  %02d ALIVE" % _battle_royale_alive_count()
 	elif extraction_open:
 		objective_text = "REACH THE EXTRACTION BEACON"
 	else:
 		objective_text = "ELIMINATE HOSTILES  %02d / %02d" % [kills, level_enemy_total]
-	draw_string(ui_font,Vector2(82,54),objective_text,HORIZONTAL_ALIGNMENT_LEFT,320,12,Color("b4c5bd"))
-	draw_string(ui_font,Vector2(82,73),("ONLINE  /  %s" % ("HOST" if net_host else "CLIENT")) if net_active else "SOLO OPERATION",HORIZONTAL_ALIGNMENT_LEFT,320,10,Color("7f968b"))
-	_draw_bar(Vector2(410,22),185,16,player.health/100,Color("da574e"),"HEALTH")
-	_draw_bar(Vector2(410,58),170,14,player.fuel/100,Color("e7b849"),"JETPACK")
-	draw_string(ui_font,Vector2(620,31),"KILLS  %02d / %02d" % [kills,level_enemy_total],HORIZONTAL_ALIGNMENT_LEFT,160,14,Color("ecdfc4"))
-	draw_string(ui_font,Vector2(620,55),"SCORE  %05d" % score,HORIZONTAL_ALIGNMENT_LEFT,160,12,Color("b4c5bd"))
-	draw_string(ui_font,Vector2(620,74),"TIME  %s" % _format_elapsed(level_elapsed),HORIZONTAL_ALIGNMENT_LEFT,160,11,Color("8fa49a"))
-	var weapon_card: Rect2 = Rect2(1010,10,182,64)
+	draw_string(ui_font,Vector2(84,50),objective_text,HORIZONTAL_ALIGNMENT_LEFT,324,12,Color("b4c5bd"))
+	draw_string(ui_font,Vector2(84,70),("ONLINE  |  %s" % ("HOST" if net_host else "CLIENT")) if net_active else "SOLO OPERATION",HORIZONTAL_ALIGNMENT_LEFT,324,12,Color("7f968b"))
+	_draw_bar(Vector2(424,26),200,14,player.health/100.0,Color("da574e"),"HEALTH","%d" % int(round(player.health)))
+	_draw_bar(Vector2(424,62),200,14,player.fuel/100.0,Color("e7b849"),"JETPACK","%d%%" % int(round(player.fuel)))
+	var hud_stats := [
+		["KILLS", "%02d / %02d" % [kills, level_enemy_total]],
+		["SCORE", "%05d" % score],
+		["TIME", _format_elapsed(level_elapsed)]
+	]
+	for i in hud_stats.size():
+		var stat_rect := Rect2(656.0 + float(i) * 108.0, 12.0, 96.0, 60.0)
+		draw_rect(stat_rect,Color("131d21",0.92),true)
+		draw_rect(stat_rect,Color("354742"),false,1.0)
+		draw_string(ui_font,Vector2(stat_rect.position.x,stat_rect.position.y+20),hud_stats[i][0],HORIZONTAL_ALIGNMENT_CENTER,stat_rect.size.x,11,Color("92a89d"))
+		draw_string(ui_font,Vector2(stat_rect.position.x,stat_rect.position.y+48),hud_stats[i][1],HORIZONTAL_ALIGNMENT_CENTER,stat_rect.size.x,17,Color("f2e4c7"))
+	var weapon_card := Rect2(990.0,12.0,204.0,60.0)
 	draw_rect(weapon_card,Color("182226",0.96),true)
-	draw_rect(weapon_card,Color("d5a54e"),false,2)
-	draw_rect(Rect2(1019,19,28,28),Color("373f3c"),true)
-	draw_string(ui_font,Vector2(1025,41),"%d" % (weapon+1),HORIZONTAL_ALIGNMENT_LEFT,-1,18,Color("f4dbab"))
-	draw_string(ui_font,Vector2(1055,31),WEAPON_NAMES[weapon],HORIZONTAL_ALIGNMENT_LEFT,130,14,Color("f6d070"))
-	draw_string(ui_font,Vector2(1055,56),("RELOADING..." if reload_timer > 0 else ("AMMO  ∞" if weapon == 0 else "AMMO  %s / %s" % [ammo[weapon], reserve_ammo[weapon]])),HORIZONTAL_ALIGNMENT_LEFT,130,13,Color("ecdfc4"))
-	draw_rect(Rect2(1202,10,66,64),Color("273437"),true)
-	draw_rect(Rect2(1202,10,66,64),Color("9aa99f"),false,2)
-	draw_string(ui_font,Vector2(1217,48),"Ⅱ",HORIZONTAL_ALIGNMENT_LEFT,-1,25,Color("fff1d2"))
+	draw_rect(weapon_card,Color("d5a54e"),false,2.0)
+	var badge_rect := Rect2(1002.0,26.0,32.0,32.0)
+	draw_rect(badge_rect,Color("323d3a"),true)
+	draw_rect(badge_rect,Color("687972"),false,1.0)
+	draw_string(ui_font,Vector2(badge_rect.position.x,badge_rect.position.y+22),"%d" % (weapon+1),HORIZONTAL_ALIGNMENT_CENTER,badge_rect.size.x,18,Color("f4dbab"))
+	draw_string(ui_font,Vector2(1044,34),WEAPON_NAMES[weapon],HORIZONTAL_ALIGNMENT_LEFT,140,14,Color("f6d070"))
+	draw_string(ui_font,Vector2(1044,56),("RELOADING..." if reload_timer > 0 else ("AMMO  INF" if weapon == 0 else "AMMO  %s / %s" % [ammo[weapon], reserve_ammo[weapon]])),HORIZONTAL_ALIGNMENT_LEFT,140,13,Color("ecdfc4"))
+	var pause_rect: Rect2 = _hud_pause_button_rect()
+	var pause_hover: bool = pause_rect.has_point(ui_mouse)
+	draw_rect(pause_rect,Color("314246") if pause_hover else Color("233034"),true)
+	draw_rect(pause_rect,Color("c8d8ce") if pause_hover else Color("85988e"),false,2.0)
+	draw_rect(Rect2(pause_rect.position.x+19.0,pause_rect.position.y+17.0,7.0,26.0),Color("fff1d2"),true)
+	draw_rect(Rect2(pause_rect.position.x+32.0,pause_rect.position.y+17.0,7.0,26.0),Color("fff1d2"),true)
+	if match_mode == "battle_royale":
+		var zone_color: Color = Color("64e5dc") if battle_royale_elapsed < 22.0 else Color("ff795e")
+		var zone_status: String = "ZONE SHRINKS IN %02ds" % maxi(0,int(22.0-battle_royale_elapsed)) if battle_royale_elapsed < 22.0 else "SAFE ZONE CLOSING"
+		var zone_pill := Rect2(480.0,96.0,320.0,30.0)
+		draw_rect(zone_pill,Color(0.05,0.08,0.09,0.88),true)
+		draw_rect(zone_pill,Color(zone_color.r,zone_color.g,zone_color.b,0.65),false,1.5)
+		draw_string(ui_font,Vector2(zone_pill.position.x,zone_pill.position.y+21),zone_status,HORIZONTAL_ALIGNMENT_CENTER,zone_pill.size.x,14,zone_color)
 	if match_mode == "campaign" and net_active and room_players.size() > 1:
-		var squad_rect := Rect2(1010,84,258,22+float(mini(room_players.size(),5))*18)
-		draw_rect(squad_rect,Color(0.04,0.07,0.08,0.82),true)
-		draw_string(ui_font,squad_rect.position+Vector2(10,17),"SQUAD",HORIZONTAL_ALIGNMENT_LEFT,80,10,Color("d7b86b"))
+		var squad_rows: int = mini(room_players.size(),5)
+		var squad_rect := Rect2(990.0,94.0,274.0,26.0+float(squad_rows)*20.0)
+		draw_rect(squad_rect,Color(0.04,0.07,0.08,0.86),true)
+		draw_rect(squad_rect,Color("3a4b46"),false,1.0)
+		draw_string(ui_font,squad_rect.position+Vector2(12,18),"SQUAD",HORIZONTAL_ALIGNMENT_LEFT,80,12,Color("d7b86b"))
 		var row: int = 0
 		for key in room_players.keys():
 			if row >= 5: break
-			var marker: String = "  • HOST" if str(key) == "1" else ""
-			draw_string(ui_font,squad_rect.position+Vector2(64,17+float(row)*18),"%s%s" % [str(room_players[key]),marker],HORIZONTAL_ALIGNMENT_LEFT,180,10,Color("c6d2ca"))
+			var marker: String = " | HOST" if str(key) == "1" else ""
+			draw_string(ui_font,squad_rect.position+Vector2(70,18+float(row)*20),"%s%s" % [str(room_players[key]),marker],HORIZONTAL_ALIGNMENT_LEFT,192,12,Color("c6d2ca"))
 			row += 1
 	if show_touch_controls:
 		_draw_touch_controls()
 	else:
 		_draw_weapon_slots()
-		draw_string(ui_font,Vector2(20,H-18),"A/D  MOVE    SPACE  JUMP    SHIFT  JET    LMB  FIRE    R  RELOAD    ESC  PAUSE",HORIZONTAL_ALIGNMENT_LEFT,760,10,Color(0.78,0.84,0.80,0.72))
+		draw_string(ui_font,Vector2(20,690),"A/D MOVE   SPACE JUMP   SHIFT JET   LMB FIRE   R RELOAD   ESC PAUSE",HORIZONTAL_ALIGNMENT_LEFT,720,12,Color(0.80,0.86,0.82,0.78))
 	if player.health <= 30.0:
 		var pulse: float = 0.5+0.5*sin(menu_time*7.0)
-		draw_rect(Rect2(0,0,W,H),Color(0.55,0.04,0.03,0.06+0.05*pulse),true)
+		draw_rect(full,Color(0.55,0.04,0.03,0.06+0.05*pulse),true)
 
 func _draw_spectator_banner() -> void:
-	var banner := Rect2(388,96,504,42)
+	var banner := Rect2(380.0,96.0,520.0,38.0)
 	draw_rect(banner,Color(0.06,0.09,0.11,0.92),true)
+	draw_rect(banner,Color("5d6f68"),false,1.0)
 	draw_rect(Rect2(banner.position,Vector2(4,banner.size.y)),Color("ffbb7a"),true)
-	var label: String = "SPECTATING  •  %s  •  ESC FOR MENU" % str(player.get("name","RANGER")).to_upper() if net_role == "spectator" else "ELIMINATED  •  SPECTATING  •  ESC FOR MENU"
-	draw_string(ui_font,Vector2(405,123),label,HORIZONTAL_ALIGNMENT_CENTER,470,14,Color("ffcf9c"))
+	var label: String = "SPECTATING  |  %s  |  ESC FOR MENU" % str(player.get("name","RANGER")).to_upper() if net_role == "spectator" else "ELIMINATED  |  SPECTATING  |  ESC FOR MENU"
+	draw_string(ui_font,Vector2(banner.position.x+12,banner.position.y+25),label,HORIZONTAL_ALIGNMENT_CENTER,banner.size.x-24,14,Color("ffcf9c"))
 
 func _draw_weapon_slots() -> void:
 	var short_names: Array[String] = ["PISTOL","RIFLE","SHOTGUN","SNIPER","MACHINE"]
 	for i in WEAPON_NAMES.size():
-		var slot: Rect2 = Rect2(610.0+float(i)*100.0,665.0,92.0,45.0)
+		var slot: Rect2 = _weapon_slot_rect(i)
 		var active: bool = i == weapon
-		draw_rect(slot,Color("182226",0.94),true)
-		draw_rect(slot,Color("e5b252") if active else Color("65736e"),false,2.0)
-		draw_string(ui_font,Vector2(slot.position.x+7,slot.position.y+17),"%d" % (i+1),HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("e9bf6b"))
-		draw_string(ui_font,Vector2(slot.position.x+7,slot.position.y+36),short_names[i],HORIZONTAL_ALIGNMENT_LEFT,80,13,Color("f2ead7"))
+		draw_rect(slot,Color("1c282c",0.95) if active else Color("141d20",0.90),true)
+		draw_rect(slot,Color("e5b252") if active else Color("54635e"),false,2.0 if active else 1.5)
+		draw_string(ui_font,Vector2(slot.position.x+8,slot.position.y+17),"%d" % (i+1),HORIZONTAL_ALIGNMENT_LEFT,-1,12,Color("e9bf6b") if active else Color("9eb0a6"))
+		draw_string(ui_font,Vector2(slot.position.x+8,slot.position.y+35),short_names[i],HORIZONTAL_ALIGNMENT_LEFT,slot.size.x-16,13,Color("fff2d4") if active else Color("cfd9d2"))
 
 func _draw_touch_controls() -> void:
 	var layout: Dictionary = _touch_layout()
 	var stick_center: Vector2 = layout["stick"]
-	var stick_offset: Vector2 = touch_move_vector * 66.0
-	draw_circle(stick_center,78.0,Color(0.035,0.055,0.07,0.35))
-	draw_arc(stick_center,75.0,0.0,TAU,48,Color(0.93,0.94,0.91,0.82),5.0)
-	draw_circle(stick_center+stick_offset,39.0,Color(0.33,0.40,0.48,0.76))
-	draw_arc(stick_center+stick_offset,38.0,0.0,TAU,40,Color(1.0,1.0,0.98,0.95),4.0)
-	draw_line(stick_center+Vector2(-12,0),stick_center+Vector2(12,0),Color(1,1,1,0.48),3)
-	draw_line(stick_center+Vector2(0,-12),stick_center+Vector2(0,12),Color(1,1,1,0.48),3)
-	_draw_touch_button(layout["weapon"],38.0,"WPN",false,Color("d5a54e"))
-	_draw_touch_button(layout["reload"],38.0,"R",false,Color("82a9b6"))
-	_draw_touch_button(layout["fire"],65.0,"FIRE",touch_fire,Color("e56550"))
-	_draw_touch_button(layout["jump"],43.0,"JUMP",touch_jump_pressed,Color("e8e6d7"))
-	_draw_touch_button(layout["jet"],43.0,"JET",touch_jet,Color("f3bd4e"))
-	draw_string(ui_font,layout["weapon"]+Vector2(15,31),"%d" % (weapon+1),HORIZONTAL_ALIGNMENT_CENTER,26,13,Color("fff1d2"))
-	draw_string(ui_font,layout["reload"]+Vector2(13,30),"RELOAD",HORIZONTAL_ALIGNMENT_CENTER,58,10,Color("e7e5dd"))
+	var stick_offset: Vector2 = touch_move_vector * 58.0
+	draw_circle(stick_center,72.0,Color(0.035,0.055,0.07,0.36))
+	draw_arc(stick_center,70.0,0.0,TAU,48,Color(0.93,0.94,0.91,0.82),4.0)
+	draw_circle(stick_center+stick_offset,34.0,Color(0.33,0.40,0.48,0.78))
+	draw_arc(stick_center+stick_offset,33.0,0.0,TAU,40,Color(1.0,1.0,0.98,0.95),3.5)
+	draw_line(stick_center+Vector2(-10,0),stick_center+Vector2(10,0),Color(1,1,1,0.48),2.5)
+	draw_line(stick_center+Vector2(0,-10),stick_center+Vector2(0,10),Color(1,1,1,0.48),2.5)
+	_draw_touch_button(layout["weapon"],40.0,"WPN %d" % (weapon+1),false,Color("d5a54e"))
+	_draw_touch_button(layout["reload"],40.0,"RELOAD",false,Color("82a9b6"))
+	_draw_touch_button(layout["fire"],62.0,"FIRE",touch_fire,Color("e56550"))
+	_draw_touch_button(layout["jump"],44.0,"JUMP",touch_jump_pressed,Color("e8e6d7"))
+	_draw_touch_button(layout["jet"],44.0,"JET",touch_jet,Color("f3bd4e"))
 
 func _draw_touch_button(center: Vector2, radius: float, label: String, pressed: bool, accent: Color) -> void:
-	var fill: Color = Color(accent.r,accent.g,accent.b,0.43 if pressed else 0.24)
-	draw_circle(center,radius,Color(0.035,0.055,0.07,0.38))
-	draw_circle(center,radius-6.0,fill)
-	draw_arc(center,radius-2.0,0.0,TAU,40,Color(0.96,0.96,0.92,0.92),4.0)
-	draw_string(ui_font,center+Vector2(-radius,7.0),label,HORIZONTAL_ALIGNMENT_CENTER,radius*2.0,15 if label.length() < 5 else 12,Color("fff3db"))
+	var fill: Color = Color(accent.r,accent.g,accent.b,0.44 if pressed else 0.24)
+	draw_circle(center,radius,Color(0.035,0.055,0.07,0.40))
+	draw_circle(center,radius-5.0,fill)
+	draw_arc(center,radius-2.0,0.0,TAU,40,Color(0.96,0.96,0.92,0.92),3.5)
+	var font_size: int = 18 if radius >= 58.0 else (15 if label.length() <= 4 else 13)
+	draw_string(ui_font,center+Vector2(-radius,float(font_size)*0.36),label,HORIZONTAL_ALIGNMENT_CENTER,radius*2.0,font_size,Color("fff3db"))
 
-func _draw_bar(pos: Vector2, width: float, height: float, value: float, color: Color, label: String) -> void:
-	draw_string(ui_font, pos+Vector2(0,-3), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("c5d0c9"))
+func _draw_bar(pos: Vector2, width: float, height: float, value: float, color: Color, label: String, readout: String = "") -> void:
+	draw_string(ui_font, pos+Vector2(0,-4), label, HORIZONTAL_ALIGNMENT_LEFT, width*0.65, 12, Color("c5d0c9"))
+	if not readout.is_empty():
+		draw_string(ui_font, pos+Vector2(width*0.5,-4), readout, HORIZONTAL_ALIGNMENT_RIGHT, width*0.5, 12, Color("ece1c8"))
 	draw_rect(Rect2(pos.x-2,pos.y-2,width+4,height+4), Color("101719",0.92), true)
 	draw_rect(Rect2(pos.x,pos.y,width,height), Color("263035"), true)
 	var fill_width: float = (width-4)*clampf(value,0,1)
@@ -2997,10 +3089,10 @@ func _draw_bar(pos: Vector2, width: float, height: float, value: float, color: C
 		draw_rect(Rect2(pos.x+2,pos.y+2,fill_width,height-4), color, true)
 		draw_rect(Rect2(pos.x+2,pos.y+2,fill_width,2), color.lightened(0.28), true)
 
-func _panel(title: String) -> void:
-	draw_rect(Rect2(0,0,W,H),Color(0.02,0.04,0.05,0.72),true)
-	_draw_panel_rect(Rect2(340,120,600,490))
-	draw_string(ui_font,Vector2(360,192),title,HORIZONTAL_ALIGNMENT_CENTER,560,32,Color("f4dbab"))
+func _panel(title: String, panel_rect: Rect2 = Rect2(340,120,600,490)) -> void:
+	draw_rect(_full_ui_rect(),Color(0.02,0.04,0.05,0.74),true)
+	_draw_panel_rect(panel_rect)
+	draw_string(ui_font,Vector2(panel_rect.position.x+20,panel_rect.position.y+58),title,HORIZONTAL_ALIGNMENT_CENTER,panel_rect.size.x-40,30,Color("f4dbab"))
 
 func _draw_overlay(title: String, options: Array) -> void:
 	_panel(title)
@@ -3011,76 +3103,91 @@ func _draw_overlay(title: String, options: Array) -> void:
 			var text_color: Color = Color("d2dbc9") if i == 0 else Color("aebfb7")
 			draw_string(ui_font, Vector2(380,y), options[i], HORIZONTAL_ALIGNMENT_CENTER, 520, font_size, text_color)
 		else:
-			_button(Rect2(445,y-35,390,52), options[i], i == (2 if title == "MISSION COMPLETE" else 1))
+			_button(Rect2(445,y-35,390,48), options[i], i == (2 if title == "MISSION COMPLETE" else 1))
 
 func _format_elapsed(seconds: float) -> String:
 	var total_seconds: int = maxi(0,int(seconds))
 	return "%02d:%02d" % [floori(float(total_seconds)/60.0),total_seconds%60]
 
 func _menu_button_rect(index: int) -> Rect2:
-	return Rect2(700.0,232.0+float(index)*68.0,480.0,54.0)
+	return Rect2(686.0,282.0+float(index)*60.0,494.0,48.0)
 
 func _draw_menu() -> void:
 	_draw_title_background()
-	draw_string(ui_font,Vector2(72,106),"BATTLE",HORIZONTAL_ALIGNMENT_LEFT,-1,62,Color("f7e7c6"))
-	draw_string(ui_font,Vector2(72,168),"RUSH",HORIZONTAL_ALIGNMENT_LEFT,-1,54,Color("e7ab4c"))
-	draw_string(ui_font,Vector2(76,198),"RANGER OPERATIONS  /  TACTICAL CARTOON COMBAT",HORIZONTAL_ALIGNMENT_LEFT,-1,14,Color("b9c9bf"))
-	var hero := Rect2(72,226,550,324)
+	if corner_logo != null:
+		var emblem_rect := Rect2(72.0,48.0,86.0,86.0)
+		draw_circle(emblem_rect.get_center(),46.0,Color(0.015,0.035,0.035,0.42))
+		draw_texture_rect(corner_logo,emblem_rect,false,Color(1.0,1.0,1.0,0.96))
+	draw_string(ui_font,Vector2(174,92),"BATTLE",HORIZONTAL_ALIGNMENT_LEFT,-1,50,Color("f7e7c6"))
+	draw_string(ui_font,Vector2(174,134),"RUSH",HORIZONTAL_ALIGNMENT_LEFT,-1,46,Color("e7ab4c"))
+	draw_string(ui_font,Vector2(72,166),"RANGER OPERATIONS  |  TACTICAL 2D COMBAT",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("b9c9bf"))
+	var hero := Rect2(72,192,550,444)
 	var hero_texture: Texture2D = load(MISSION_BACKDROPS[clampi(unlocked_level,0,LEVELS.size()-1)]) as Texture2D
-	draw_rect(hero.grow(7),Color(0,0,0,0.30),true)
+	draw_rect(hero.grow(7),Color(0,0,0,0.32),true)
 	draw_rect(hero,Color("101a1d"),true)
 	if hero_texture != null:
 		draw_texture_rect(hero_texture,hero,false)
 		draw_rect(hero,Color(0.03,0.06,0.07,0.58),true)
 	draw_rect(hero,Color("52665f"),false,1.0)
+	draw_rect(Rect2(hero.position,Vector2(hero.size.x,4)),Color("e0a64f"),true)
 	draw_rect(Rect2(hero.position,Vector2(6,hero.size.y)),Color("e0a64f"),true)
-	draw_string(ui_font,hero.position+Vector2(24,32),"NEXT OPERATION  /  %02d OF %02d" % [unlocked_level+1,LEVELS.size()],HORIZONTAL_ALIGNMENT_LEFT,400,12,Color("b8c9bd"))
-	draw_string(ui_font,hero.position+Vector2(24,66),LEVELS[unlocked_level].name,HORIZONTAL_ALIGNMENT_LEFT,500,24,Color("f6e4bf"))
-	draw_string(ui_font,hero.position+Vector2(24,94),LEVELS[unlocked_level].objective,HORIZONTAL_ALIGNMENT_LEFT,500,13,Color("d8b56d"))
-	draw_string(ui_font,hero.position+Vector2(24,122),LEVELS[unlocked_level].description,HORIZONTAL_ALIGNMENT_LEFT,500,13,Color("c0cec4"))
+	draw_string(ui_font,hero.position+Vector2(26,42),"NEXT OPERATION  |  %02d OF %02d" % [unlocked_level+1,LEVELS.size()],HORIZONTAL_ALIGNMENT_LEFT,460,12,Color("b8c9bd"))
+	draw_string(ui_font,hero.position+Vector2(26,78),LEVELS[unlocked_level].name,HORIZONTAL_ALIGNMENT_LEFT,500,26,Color("f6e4bf"))
+	draw_string(ui_font,hero.position+Vector2(26,108),LEVELS[unlocked_level].objective,HORIZONTAL_ALIGNMENT_LEFT,500,14,Color("d8b56d"))
+	draw_string(ui_font,hero.position+Vector2(26,136),LEVELS[unlocked_level].description,HORIZONTAL_ALIGNMENT_LEFT,500,14,Color("c0cec4"))
 	var cleared_stars: int = mini(profile_stars,LEVELS.size())
-	draw_string(ui_font,hero.position+Vector2(24,290),"CAMPAIGN PROGRESS  %02d / %02d MISSIONS" % [mini(unlocked_level+1,LEVELS.size()),LEVELS.size()],HORIZONTAL_ALIGNMENT_LEFT,420,12,Color("d4dfd5"))
-	draw_rect(Rect2(hero.position.x+24,hero.position.y+300,hero.size.x-48,7),Color("26312f"),true)
-	draw_rect(Rect2(hero.position.x+24,hero.position.y+300,(hero.size.x-48)*clampf(float(unlocked_level+1)/float(LEVELS.size()),0.0,1.0),7),Color("d6a64d"),true)
-	var panel := Rect2(670,150,540,500)
+	var footer_band := Rect2(hero.position.x+20,hero.end.y-76,hero.size.x-40,56)
+	draw_rect(footer_band,Color(0.05,0.09,0.10,0.84),true)
+	draw_rect(footer_band,Color("3c4f49"),false,1.0)
+	draw_string(ui_font,footer_band.position+Vector2(16,22),"CAMPAIGN PROGRESS  %02d / %02d MISSIONS" % [mini(unlocked_level+1,LEVELS.size()),LEVELS.size()],HORIZONTAL_ALIGNMENT_LEFT,420,12,Color("d4dfd5"))
+	draw_rect(Rect2(footer_band.position.x+16,footer_band.position.y+34,footer_band.size.x-32,8),Color("26312f"),true)
+	draw_rect(Rect2(footer_band.position.x+16,footer_band.position.y+34,(footer_band.size.x-32)*clampf(float(unlocked_level+1)/float(LEVELS.size()),0.0,1.0),8),Color("d6a64d"),true)
+	var panel := Rect2(658,192,550,444)
 	_draw_panel_rect(panel,Color("e0a64f"))
-	draw_string(ui_font,Vector2(panel.position.x+28,panel.position.y+43),"OPERATIONS",HORIZONTAL_ALIGNMENT_LEFT,300,22,Color("f4dfb6"))
-	draw_string(ui_font,Vector2(panel.position.x+28,panel.position.y+68),"SELECT A DEPLOYMENT CHANNEL",HORIZONTAL_ALIGNMENT_LEFT,420,11,Color("91a59a"))
-	_button(_menu_button_rect(0),"CAMPAIGN  /  MISSION %02d" % (unlocked_level+1),true)
+	draw_string(ui_font,Vector2(panel.position.x+28,panel.position.y+44),"OPERATIONS",HORIZONTAL_ALIGNMENT_LEFT,300,22,Color("f4dfb6"))
+	draw_string(ui_font,Vector2(panel.position.x+28,panel.position.y+68),"SELECT A DEPLOYMENT CHANNEL",HORIZONTAL_ALIGNMENT_LEFT,420,12,Color("91a59a"))
+	_button(_menu_button_rect(0),"CAMPAIGN  |  MISSION %02d" % (unlocked_level+1),true)
 	_button(_menu_button_rect(1),"ONLINE OPERATIONS",false)
 	_button(_menu_button_rect(2),"SETTINGS & PROFILE",false)
 	_button(_menu_button_rect(3),"QUIT GAME",false)
-	draw_string(ui_font,Vector2(700,590),"CALLSIGN  /  %s" % _callsign(),HORIZONTAL_ALIGNMENT_LEFT,300,13,Color("d7e2d8"))
-	draw_string(ui_font,Vector2(700,612),"RANK  /  %s     STARS  /  %02d" % [("VETERAN" if unlocked_level >= 6 else "FIELD RANGER"),cleared_stars],HORIZONTAL_ALIGNMENT_LEFT,480,12,Color("a8bbb0"))
-	draw_string(ui_font,Vector2(72,688),"BUILD 2.0  •  SOLO CAMPAIGN  •  ONLINE CO-OP  •  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,650,11,Color("9bada2"))
-	draw_string(ui_font,Vector2(1000,688),"F11  FULLSCREEN",HORIZONTAL_ALIGNMENT_RIGHT,200,10,Color("7f9389"))
+	draw_line(Vector2(panel.position.x+28,536),Vector2(panel.end.x-28,536),Color("33443f"),1.0)
+	draw_string(ui_font,Vector2(686,568),"CALLSIGN  |  %s" % _callsign(),HORIZONTAL_ALIGNMENT_LEFT,494,14,Color("d7e2d8"))
+	draw_string(ui_font,Vector2(686,596),"RANK  |  %s     STARS  |  %02d" % [("VETERAN" if unlocked_level >= 6 else "FIELD RANGER"),cleared_stars],HORIZONTAL_ALIGNMENT_LEFT,494,13,Color("a8bbb0"))
+	draw_string(ui_font,Vector2(72,686),"BUILD 2.0  |  SOLO CAMPAIGN  |  ONLINE CO-OP  |  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("9bada2"))
+	draw_string(ui_font,Vector2(908,686),"F11  FULLSCREEN",HORIZONTAL_ALIGNMENT_RIGHT,300,12,Color("7f9389"))
 
 func _draw_title_background() -> void:
+	var full: Rect2 = _full_ui_rect()
+	var left_x: float = full.position.x - 40.0
+	var right_x: float = full.end.x + 40.0
+	var full_w: float = right_x - left_x
+	var sky_top: float = minf(0.0, full.position.y)
+	var band_h: float = (600.0 - sky_top) / 12.0
 	for band in 12:
 		var t: float = float(band)/11.0
 		var color: Color = Color("243f3e").lerp(Color("6f8b80"),t)
-		draw_rect(Rect2(0,float(band)*50.0,W,50.0),color,true)
+		draw_rect(Rect2(left_x,sky_top+float(band)*band_h,full_w,band_h+1.0),color,true)
 	var sun_center := Vector2(1010,132)
 	draw_circle(sun_center,92.0,Color(0.96,0.74,0.38,0.08))
 	draw_circle(sun_center,58.0,Color(0.98,0.80,0.45,0.16))
 	draw_circle(sun_center,34.0,Color("f2c66b"))
 	for cloud_index in 5:
-		var cloud_x: float = fposmod(float(cloud_index)*310.0+menu_time*(4.0+float(cloud_index)),W+320.0)-160.0
+		var cloud_x: float = left_x + fposmod(float(cloud_index)*310.0+menu_time*(4.0+float(cloud_index)),full_w+240.0)-120.0
 		var cloud_y: float = 92.0+float(cloud_index%3)*38.0
 		draw_circle(Vector2(cloud_x,cloud_y),28.0,Color(0.88,0.93,0.88,0.10))
 		draw_circle(Vector2(cloud_x+34,cloud_y+4),22.0,Color(0.88,0.93,0.88,0.09))
 		draw_circle(Vector2(cloud_x-30,cloud_y+6),18.0,Color(0.88,0.93,0.88,0.08))
-	var far_ridge := PackedVector2Array([Vector2(-20,470),Vector2(90,390),Vector2(170,430),Vector2(290,330),Vector2(390,408),Vector2(500,350),Vector2(610,420),Vector2(730,320),Vector2(850,402),Vector2(960,345),Vector2(1090,420),Vector2(1200,360),Vector2(1310,440),Vector2(1310,620),Vector2(-20,620)])
+	var far_ridge := PackedVector2Array([Vector2(left_x,470),Vector2(90,390),Vector2(170,430),Vector2(290,330),Vector2(390,408),Vector2(500,350),Vector2(610,420),Vector2(730,320),Vector2(850,402),Vector2(960,345),Vector2(1090,420),Vector2(1200,360),Vector2(right_x,440),Vector2(right_x,620),Vector2(left_x,620)])
 	draw_colored_polygon(far_ridge,Color("38534e"))
-	var near_ridge := PackedVector2Array([Vector2(-20,560),Vector2(80,500),Vector2(190,530),Vector2(310,470),Vector2(440,530),Vector2(570,486),Vector2(700,548),Vector2(830,500),Vector2(970,552),Vector2(1110,505),Vector2(1230,550),Vector2(1310,520),Vector2(1310,660),Vector2(-20,660)])
+	var near_ridge := PackedVector2Array([Vector2(left_x,560),Vector2(80,500),Vector2(190,530),Vector2(310,470),Vector2(440,530),Vector2(570,486),Vector2(700,548),Vector2(830,500),Vector2(970,552),Vector2(1110,505),Vector2(1230,550),Vector2(right_x,520),Vector2(right_x,660),Vector2(left_x,660)])
 	draw_colored_polygon(near_ridge,Color("2c443f"))
-	draw_rect(Rect2(0,596,W,124),Color("263a35"),true)
+	draw_rect(Rect2(left_x,596,full_w,maxf(124.0, full.end.y - 596.0 + 40.0)),Color("263a35"),true)
 	for i in 24:
 		var shrub_x: float = float(i)*58.0-16.0
 		var shrub_y: float = 590.0+sin(float(i)*2.1)*18.0
 		draw_circle(Vector2(shrub_x,shrub_y),8.0+fposmod(float(i*3),6.0),Color("405c4c"))
-	for i in 4: _draw_soldier(Vector2(440+i*138,566),1,i%2==1,false,1)
-	draw_rect(Rect2(0,0,W,H),Color(0.02,0.04,0.045,0.10),true)
+	for i in 4: _draw_soldier(Vector2(440+i*138,578),1,i%2==1,false,-1.0,i%3)
+	draw_rect(full,Color(0.02,0.04,0.045,0.12),true)
 
 func _draw_panel_rect(rect: Rect2, accent: Color = Color("e0a64f")) -> void:
 	draw_rect(rect.grow(9),Color(0,0,0,0.34),true)
@@ -3103,46 +3210,49 @@ func _button(rect: Rect2, label: String, primary: bool) -> void:
 	draw_rect(rect,fill,true)
 	draw_rect(rect,Color("f0c369") if primary else (Color("9fb5a8") if hover else Color("53645d")),false,2)
 	draw_rect(Rect2(rect.position,Vector2(5,rect.size.y)),Color("f1c15f") if primary else Color("7d9689"),true)
-	draw_string(ui_font,rect.position+Vector2(10,rect.size.y*0.5+6),label,HORIZONTAL_ALIGNMENT_CENTER,rect.size.x-20,16 if primary else 15,Color("fff3d8"))
+	var font_size: int = 16 if rect.size.y >= 44.0 else 14
+	draw_string(ui_font,rect.position+Vector2(12,rect.size.y*0.5+float(font_size)*0.36),label,HORIZONTAL_ALIGNMENT_CENTER,rect.size.x-24,font_size,Color("fff3d8"))
 
 func _draw_settings() -> void:
 	_draw_title_background()
-	_draw_panel_rect(Rect2(270,80,740,580))
-	draw_string(ui_font,Vector2(0,132),"SETTINGS & PROFILE",HORIZONTAL_ALIGNMENT_CENTER,W,30,Color("f4dbab"))
-	draw_string(ui_font,Vector2(320,180),"AUDIO MIX",HORIZONTAL_ALIGNMENT_LEFT,-1,15,Color("d8b56d"))
-	draw_line(Vector2(320,188),Vector2(960,188),Color("3c4d48"),1)
-	_draw_audio_slider(210,"BACKGROUND MUSIC","music")
-	_draw_audio_slider(268,"WEAPON / SHOOTING SFX","shooting")
-	_draw_audio_slider(326,"EXPLOSION SFX","explosions")
-	_draw_audio_slider(384,"ENVIRONMENT / MOVEMENT","environment")
-	draw_string(ui_font,Vector2(320,432),"GAME & DISPLAY",HORIZONTAL_ALIGNMENT_LEFT,-1,15,Color("d8b56d"))
-	draw_line(Vector2(320,440),Vector2(960,440),Color("3c4d48"),1)
-	_button(Rect2(320,448,300,42),"MUTE: %s" % ("ON" if audio_muted else "OFF"),audio_muted)
-	_button(Rect2(660,448,300,42),"SCREEN SHAKE: %s" % ("ON" if screen_shake_enabled else "OFF"),false)
-	_button(Rect2(320,496,300,42),"FULLSCREEN: %s" % ("ON" if fullscreen_enabled else "OFF"),fullscreen_enabled)
-	_button(Rect2(660,496,300,42),"TOUCH PREVIEW: %s" % ("ON" if touch_controls_preview else "OFF"),touch_controls_preview)
-	draw_string(ui_font,Vector2(320,576),"CALLSIGN",HORIZONTAL_ALIGNMENT_LEFT,260,14,Color("d8e1d6"))
-	draw_string(ui_font,Vector2(320,598),"2-16 LETTERS, NUMBERS, SPACES, _ - .",HORIZONTAL_ALIGNMENT_LEFT,300,10,Color("8fa198"))
-	_button(Rect2(445,612,390,38),"BACK",false)
+	_draw_panel_rect(Rect2(270,68,740,584))
+	draw_string(ui_font,Vector2(0,118),"SETTINGS & PROFILE",HORIZONTAL_ALIGNMENT_CENTER,W,30,Color("f4dbab"))
+	draw_string(ui_font,Vector2(320,162),"AUDIO MIX",HORIZONTAL_ALIGNMENT_LEFT,-1,14,Color("d8b56d"))
+	draw_line(Vector2(320,170),Vector2(960,170),Color("3c4d48"),1)
+	_draw_audio_slider(_settings_slider_row_y(0),"BACKGROUND MUSIC","music")
+	_draw_audio_slider(_settings_slider_row_y(1),"WEAPON / SHOOTING SFX","shooting")
+	_draw_audio_slider(_settings_slider_row_y(2),"EXPLOSION SFX","explosions")
+	_draw_audio_slider(_settings_slider_row_y(3),"ENVIRONMENT / MOVEMENT","environment")
+	draw_string(ui_font,Vector2(320,392),"GAME & DISPLAY",HORIZONTAL_ALIGNMENT_LEFT,-1,14,Color("d8b56d"))
+	draw_line(Vector2(320,400),Vector2(960,400),Color("3c4d48"),1)
+	_button(_settings_toggle_rect(0, 0),"MUTE: %s" % ("ON" if audio_muted else "OFF"),audio_muted)
+	_button(_settings_toggle_rect(1, 0),"SCREEN SHAKE: %s" % ("ON" if screen_shake_enabled else "OFF"),screen_shake_enabled)
+	_button(_settings_toggle_rect(0, 1),"FULLSCREEN: %s" % ("ON" if fullscreen_enabled else "OFF"),fullscreen_enabled)
+	_button(_settings_toggle_rect(1, 1),"TOUCH PREVIEW: %s" % ("ON" if touch_controls_preview else "OFF"),touch_controls_preview)
+	draw_string(ui_font,Vector2(320,548),"CALLSIGN",HORIZONTAL_ALIGNMENT_LEFT,260,15,Color("d8e1d6"))
+	draw_string(ui_font,Vector2(320,568),"2-16 LETTERS, NUMBERS, SPACES, _ - .",HORIZONTAL_ALIGNMENT_LEFT,270,12,Color("8fa198"))
+	_button(_settings_back_rect(),"BACK",false)
 
 func _draw_audio_slider(row_y: float, label: String, category: String) -> void:
-	draw_string(ui_font, Vector2(365,row_y+20), label, HORIZONTAL_ALIGNMENT_LEFT, 260, 16, Color("d8e1d6"))
+	draw_string(ui_font, Vector2(320,row_y+15), label, HORIZONTAL_ALIGNMENT_LEFT, 270, 15, Color("d8e1d6"))
 	var value: float = float(audio_levels[category])
-	draw_rect(Rect2(640,row_y,260,20),Color("202a2e"),true)
-	draw_rect(Rect2(644,row_y+4,252*value,12),Color("d5a54e"),true)
-	draw_circle(Vector2(644+252*value,row_y+10),10,Color("fff0ce"))
-	draw_string(ui_font,Vector2(920,row_y+17),"%d%%" % int(value*100),HORIZONTAL_ALIGNMENT_RIGHT,48,14,Color("e9ddc1"))
+	draw_rect(Rect2(600,row_y+2,290,16),Color("202a2e"),true)
+	draw_rect(Rect2(600,row_y+2,290,16),Color("3a4a47"),false,1.0)
+	draw_rect(Rect2(604,row_y+5,282*value,10),Color("d5a54e"),true)
+	draw_circle(Vector2(604+282*value,row_y+10),9,Color("fff0ce"))
+	draw_string(ui_font,Vector2(900,row_y+15),"%d%%" % int(round(value*100)),HORIZONTAL_ALIGNMENT_RIGHT,60,14,Color("e9ddc1"))
 
 func _lobby_tab_rect(index: int) -> Rect2:
-	return Rect2(80.0 + index*285.0,150,260,38)
+	return Rect2(70.0 + float(index)*288.0,120.0,276.0,42.0)
 
 func _room_card_rect(index: int) -> Rect2:
-	return Rect2(100,232.0 + index*70.0,700,60)
+	return Rect2(110.0,248.0 + float(index)*66.0,674.0,58.0)
 
 func _draw_lobby() -> void:
 	_draw_title_background()
-	draw_string(ui_font,Vector2(0,110),"ONLINE OPERATIONS",HORIZONTAL_ALIGNMENT_CENTER,W,32,Color("f4dbab"))
-	draw_string(ui_font,Vector2(0,136),"ROOM DIRECTORY  •  PLAYIT.GG / DIRECT UDP  •  UP TO 8 PLAYERS",HORIZONTAL_ALIGNMENT_CENTER,W,14,Color("bdc8be"))
+	draw_string(ui_font,Vector2(0,66),"ONLINE OPERATIONS",HORIZONTAL_ALIGNMENT_CENTER,W,30,Color("f4dbab"))
+	draw_string(ui_font,Vector2(0,94),"ROOM DIRECTORY  |  PLAYIT.GG / DIRECT UDP  |  UP TO 8 PLAYERS",HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("bdc8be"))
+	_button(_lobby_back_rect(),"MAIN MENU",false)
 	var tab_names: Array = ["BROWSE ROOMS","HOST ROOM","DIRECT JOIN","ROOM"]
 	for i in 4:
 		_button(_lobby_tab_rect(i),tab_names[i],lobby_tab == ["browse","host","direct","room"][i])
@@ -3151,130 +3261,132 @@ func _draw_lobby() -> void:
 	elif lobby_tab == "direct": _draw_direct_tab()
 	else: _draw_room_tab()
 	if lobby_tab != "room":
-		draw_string(ui_font,Vector2(0,676),net_status,HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("e4ca8f"))
+		draw_string(ui_font,Vector2(0,684),net_status,HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("e4ca8f"))
 
 func _draw_browse_tab() -> void:
-	draw_rect(Rect2(70,200,1140,440),Color("172226"),true)
-	draw_rect(Rect2(70,200,1140,4),Color("e0a64f"))
-	draw_rect(Rect2(90,220,720,400),Color("111a1d"),true)
-	draw_rect(Rect2(830,220,360,420),Color("1d292d"),true)
-	draw_string(ui_font,Vector2(104,244),"PUBLIC ROOMS",HORIZONTAL_ALIGNMENT_LEFT,-1,17,Color("f0e0be"))
-	draw_string(ui_font,Vector2(844,244),"ROOM DETAILS",HORIZONTAL_ALIGNMENT_LEFT,-1,17,Color("f0e0be"))
+	_draw_panel_rect(Rect2(70,176,1140,476))
+	draw_rect(Rect2(94,198,706,432),Color("111a1d"),true)
+	draw_rect(Rect2(94,198,706,432),Color("344540"),false,1.0)
+	draw_rect(Rect2(820,198,366,432),Color("182428"),true)
+	draw_rect(Rect2(820,198,366,432),Color("344540"),false,1.0)
+	draw_string(ui_font,Vector2(112,226),"PUBLIC ROOMS",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f0e0be"))
+	draw_line(Vector2(110,236),Vector2(784,236),Color("2f3f3b"),1.0)
+	draw_string(ui_font,Vector2(838,226),"ROOM DETAILS",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f0e0be"))
+	draw_line(Vector2(838,236),Vector2(1168,236),Color("2f3f3b"),1.0)
 	if room_list.is_empty():
-		draw_string(ui_font,Vector2(112,320),"No public rooms loaded.",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("aebbb1"))
+		draw_string(ui_font,Vector2(112,296),"No public rooms loaded.",HORIZONTAL_ALIGNMENT_LEFT,660,16,Color("aebbb1"))
 		if room_directory != null and room_directory.is_configured():
-			draw_string(ui_font,Vector2(112,346),"The directory is empty. Create a room",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("87968c"))
-			draw_string(ui_font,Vector2(112,366),"from HOST ROOM, or press REFRESH.",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("87968c"))
+			draw_string(ui_font,Vector2(112,324),"The directory is empty. Create a room from HOST ROOM,",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
+			draw_string(ui_font,Vector2(112,346),"or press REFRESH DIRECTORY.",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
 		else:
-			draw_string(ui_font,Vector2(112,346),"Set the Cloudflare Worker URL in HOST ROOM,",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("87968c"))
-			draw_string(ui_font,Vector2(112,366),"then press REFRESH below.",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("87968c"))
+			draw_string(ui_font,Vector2(112,324),"Set the Cloudflare Worker URL in HOST ROOM,",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
+			draw_string(ui_font,Vector2(112,346),"then press REFRESH DIRECTORY.",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
 	for i in mini(room_list.size(),5):
 		_draw_room_card(i,room_list[i])
 	if selected_room.is_empty():
-		draw_string(ui_font,Vector2(844,292),"Select a room to inspect it.",HORIZONTAL_ALIGNMENT_LEFT,330,14,Color("aebbb1"))
-		draw_string(ui_font,Vector2(844,320),"The directory lists rooms whose hosts",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
-		draw_string(ui_font,Vector2(844,340),"configured a playit.gg or public address.",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
+		draw_string(ui_font,Vector2(838,272),"Select a room to inspect it.",HORIZONTAL_ALIGNMENT_LEFT,330,14,Color("aebbb1"))
+		draw_string(ui_font,Vector2(838,300),"The directory lists rooms whose hosts",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
+		draw_string(ui_font,Vector2(838,320),"configured a playit.gg or public address.",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
 	else:
-		draw_string(ui_font,Vector2(844,278),str(selected_room.get("name","Ranger Operation")).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,330,17,Color("f5dfb0"))
-		draw_string(ui_font,Vector2(844,306),"HOST  %s" % str(selected_room.get("host_name","Ranger")),HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		draw_string(ui_font,Vector2(838,266),str(selected_room.get("name","Ranger Operation")).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,330,16,Color("f5dfb0"))
+		draw_string(ui_font,Vector2(838,294),"HOST  %s" % str(selected_room.get("host_name","Ranger")),HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
 		var mode_text: String = "BATTLE ROYALE" if str(selected_room.get("mode","campaign")) == "battle_royale" else "CAMPAIGN CO-OP"
-		draw_string(ui_font,Vector2(844,330),"MODE  %s" % mode_text,HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		draw_string(ui_font,Vector2(838,318),"MODE  %s" % mode_text,HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
 		var mission_index: int = clampi(int(selected_room.get("mission",0)),0,LEVELS.size()-1)
-		draw_string(ui_font,Vector2(844,354),"MISSION  %s" % LEVELS[mission_index].name.to_upper(),HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
-		draw_string(ui_font,Vector2(844,378),"PLAYERS  %d / %d" % [int(selected_room.get("players",1)),int(selected_room.get("max_players",8))],HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
-		draw_string(ui_font,Vector2(844,402),"ADDRESS  %s:%d" % [str(selected_room.get("address","")),int(selected_room.get("port",24567))],HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
-		if bool(selected_room.get("is_private",false)): draw_string(ui_font,Vector2(844,426),"PRIVATE ROOM  •  CODE REQUIRED",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("ffcf9c"))
-	_button(Rect2(845,470,330,42),"JOIN SELECTED ROOM",not selected_room.is_empty())
-	_button(Rect2(845,570,330,38),"JOIN BY CODE",true)
-	_button(Rect2(845,615,330,30),"REFRESH DIRECTORY",true)
-	draw_string(ui_font,Vector2(104,608),room_list_status,HORIZONTAL_ALIGNMENT_LEFT,680,11,Color("9fae9f"))
+		draw_string(ui_font,Vector2(838,342),"MISSION  %s" % LEVELS[mission_index].name.to_upper(),HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		draw_string(ui_font,Vector2(838,366),"PLAYERS  %d / %d" % [int(selected_room.get("players",1)),int(selected_room.get("max_players",8))],HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		draw_string(ui_font,Vector2(838,390),"ADDRESS  %s:%d" % [str(selected_room.get("address","")),int(selected_room.get("port",24567))],HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		if bool(selected_room.get("is_private",false)): draw_string(ui_font,Vector2(838,414),"PRIVATE ROOM  |  CODE REQUIRED",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("ffcf9c"))
+	_button(Rect2(838,430,330,40),"JOIN SELECTED ROOM",not selected_room.is_empty())
+	_button(Rect2(838,530,330,40),"JOIN BY CODE",true)
+	_button(Rect2(838,580,330,40),"REFRESH DIRECTORY",false)
+	draw_string(ui_font,Vector2(112,612),room_list_status,HORIZONTAL_ALIGNMENT_LEFT,670,12,Color("9fae9f"))
 
 func _draw_room_card(index: int, room: Dictionary) -> void:
 	var rect: Rect2 = _room_card_rect(index)
 	var selected: bool = not selected_room.is_empty() and str(selected_room.get("id","")) == str(room.get("id",""))
-	draw_rect(rect,Color("26353a") if selected else Color("202c30"),true)
+	draw_rect(rect,Color("26353a") if selected else Color("1d292d"),true)
+	draw_rect(rect,Color("e0a64f") if selected else Color("344540"),false,1.0)
 	if selected: draw_rect(Rect2(rect.position,Vector2(5,rect.size.y)),Color("e0a64f"),true)
-	draw_string(ui_font,Vector2(rect.position.x+16,rect.position.y+24),str(room.get("name","Ranger Operation")).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,420,16,Color("f3e3c1"))
+	draw_string(ui_font,Vector2(rect.position.x+16,rect.position.y+24),str(room.get("name","Ranger Operation")).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,450,15,Color("f3e3c1"))
 	var mode_text: String = "BATTLE ROYALE" if str(room.get("mode","campaign")) == "battle_royale" else "CAMPAIGN"
 	var mission_index: int = clampi(int(room.get("mission",0)),0,LEVELS.size()-1)
-	draw_string(ui_font,Vector2(rect.position.x+16,rect.position.y+45),"%s  •  %s  •  %s" % [mode_text,LEVELS[mission_index].name.to_upper(),str(room.get("host_name","Ranger"))],HORIZONTAL_ALIGNMENT_LEFT,480,12,Color("aebbb1"))
-	draw_string(ui_font,Vector2(rect.position.x+520,rect.position.y+24),"%d/%d" % [int(room.get("players",1)),int(room.get("max_players",8))],HORIZONTAL_ALIGNMENT_RIGHT,150,15,Color("e0a64f"))
-	draw_string(ui_font,Vector2(rect.position.x+520,rect.position.y+45),"PRIVATE" if bool(room.get("is_private",false)) else "PUBLIC",HORIZONTAL_ALIGNMENT_RIGHT,150,11,Color("ffcf9c" if bool(room.get("is_private",false)) else "91b58e"))
+	draw_string(ui_font,Vector2(rect.position.x+16,rect.position.y+45),"%s  |  %s  |  %s" % [mode_text,LEVELS[mission_index].name.to_upper(),str(room.get("host_name","Ranger"))],HORIZONTAL_ALIGNMENT_LEFT,490,12,Color("aebbb1"))
+	draw_string(ui_font,Vector2(rect.position.x+520,rect.position.y+24),"%d / %d" % [int(room.get("players",1)),int(room.get("max_players",8))],HORIZONTAL_ALIGNMENT_RIGHT,138,15,Color("e0a64f"))
+	draw_string(ui_font,Vector2(rect.position.x+520,rect.position.y+45),"PRIVATE" if bool(room.get("is_private",false)) else "PUBLIC",HORIZONTAL_ALIGNMENT_RIGHT,138,12,Color("ffcf9c" if bool(room.get("is_private",false)) else "91b58e"))
 
 func _draw_host_tab() -> void:
-	draw_rect(Rect2(70,200,1140,450),Color("172226"),true)
-	draw_rect(Rect2(70,200,1140,4),Color("e0a64f"))
-	draw_string(ui_font,Vector2(100,225),"CALLSIGN",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_string(ui_font,Vector2(100,285),"ROOM NAME",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_string(ui_font,Vector2(100,345),"PLAYIT.GG PUBLIC ADDRESS",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_string(ui_font,Vector2(100,405),"PUBLIC PORT",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_string(ui_font,Vector2(820,370),"PRIVATE CODE (OPTIONAL)",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_string(ui_font,Vector2(100,465),"DIRECTORY URL (CLOUDFLARE WORKER)",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_string(ui_font,Vector2(100,490),"Leave the public address blank for LAN/direct-only hosting.",HORIZONTAL_ALIGNMENT_LEFT,-1,11,Color("87968c"))
-	_button(Rect2(100,510,300,40),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
-	var mission_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d  •  %s" % [selected_level+1,LEVELS[selected_level].name]
-	_button(Rect2(420,510,300,40),mission_label,false)
-	_button(Rect2(740,510,300,42),"ROOM OPEN" if net_host else "CREATE ROOM",not net_host)
-	_button(Rect2(740,562,300,38),"START MATCH",net_host)
-	_button(Rect2(740,608,300,32),"CLOSE ROOM",net_host)
-	draw_string(ui_font,Vector2(100,572),"1. Open a playit.gg UDP tunnel to local port %d." % room_port,HORIZONTAL_ALIGNMENT_LEFT,600,12,Color("aebbb1"))
-	draw_string(ui_font,Vector2(100,594),"2. Paste its public address and port above, then CREATE ROOM.",HORIZONTAL_ALIGNMENT_LEFT,600,12,Color("aebbb1"))
-	draw_string(ui_font,Vector2(100,616),"3. Share the room from BROWSE, or send the private code.",HORIZONTAL_ALIGNMENT_LEFT,600,12,Color("aebbb1"))
+	_draw_panel_rect(Rect2(70,176,1140,476))
+	draw_string(ui_font,Vector2(100,228),"CALLSIGN",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(100,280),"ROOM NAME",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(100,332),"PLAYIT.GG PUBLIC ADDRESS",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(100,384),"PUBLIC PORT",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(720,384),"PRIVATE CODE",HORIZONTAL_ALIGNMENT_LEFT,150,14,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(100,436),"DIRECTORY URL (WORKER)",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(100,472),"Leave the public address blank for LAN / direct-only hosting.",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("8ea095"))
+	_button(_lobby_action_rect(0),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
+	var mission_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d  |  %s" % [selected_level+1,LEVELS[selected_level].name]
+	_button(_lobby_action_rect(1),mission_label,false)
+	_button(_lobby_action_rect(2),"ROOM OPEN" if net_host else "CREATE ROOM",not net_host)
+	_button(Rect2(832,548,168,44),"START MATCH",net_host)
+	_button(Rect2(1012,548,168,44),"CLOSE ROOM",false)
+	draw_string(ui_font,Vector2(100,564),"1. Open a playit.gg UDP tunnel to local port %d." % room_port,HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("aebbb1"))
+	draw_string(ui_font,Vector2(100,586),"2. Paste its public address and port above, then CREATE ROOM.",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("aebbb1"))
+	draw_string(ui_font,Vector2(100,608),"3. Share the room from BROWSE, or send the private code.",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("aebbb1"))
 	if not directory_url.is_empty():
-		draw_string(ui_font,Vector2(100,642),"Directory: %s" % directory_url,HORIZONTAL_ALIGNMENT_LEFT,600,10,Color("91b58e"))
+		draw_string(ui_font,Vector2(100,632),"Directory: %s" % directory_url,HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("91b58e"))
 
 func _draw_direct_tab() -> void:
-	draw_rect(Rect2(70,200,1140,450),Color("172226"),true)
-	draw_rect(Rect2(70,200,1140,4),Color("e0a64f"))
-	draw_string(ui_font,Vector2(0,245),"DIRECT CONNECTION",HORIZONTAL_ALIGNMENT_CENTER,W,22,Color("f4dbab"))
-	draw_string(ui_font,Vector2(500,280),"HOST ADDRESS",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_string(ui_font,Vector2(500,342),"UDP PORT",HORIZONTAL_ALIGNMENT_LEFT,-1,13,Color("bac6bc"))
-	draw_string(ui_font,Vector2(0,408),"Use a LAN IP, public IP, or playit.gg address. The host must open UDP port %d." % room_port,HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("aebbb1"))
-	_button(Rect2(500,436,240,48),"JOIN AS PLAYER",true)
-	_button(Rect2(760,436,240,48),"JOIN AS SPECTATOR",false)
-	_button(Rect2(500,506,500,40),"BACK TO MENU",false)
-	draw_string(ui_font,Vector2(0,590),"Callsign: %s" % _callsign(),HORIZONTAL_ALIGNMENT_CENTER,W,14,Color("d7c69f"))
+	_draw_panel_rect(Rect2(70,176,1140,476))
+	draw_string(ui_font,Vector2(0,228),"DIRECT CONNECTION",HORIZONTAL_ALIGNMENT_CENTER,W,22,Color("f4dbab"))
+	draw_string(ui_font,Vector2(390,266),"HOST ADDRESS",HORIZONTAL_ALIGNMENT_LEFT,500,13,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(390,338),"UDP PORT",HORIZONTAL_ALIGNMENT_LEFT,220,13,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(0,416),"Use a LAN IP, public IP, or playit.gg address. The host must open UDP port %d." % room_port,HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("aebbb1"))
+	_button(Rect2(390,442,242,44),"JOIN AS PLAYER",true)
+	_button(Rect2(648,442,242,44),"JOIN AS SPECTATOR",false)
+	_button(Rect2(390,502,500,44),"BACK TO MENU",false)
+	draw_string(ui_font,Vector2(0,588),"Callsign: %s" % _callsign(),HORIZONTAL_ALIGNMENT_CENTER,W,14,Color("d7c69f"))
 
 func _draw_room_tab() -> void:
-	draw_rect(Rect2(70,200,1140,450),Color("172226"),true)
-	draw_rect(Rect2(70,200,1140,4),Color("e0a64f"))
+	_draw_panel_rect(Rect2(70,176,1140,476))
 	if not net_active:
-		draw_string(ui_font,Vector2(0,280),"NOT CONNECTED",HORIZONTAL_ALIGNMENT_CENTER,W,26,Color("f4dbab"))
-		draw_string(ui_font,Vector2(0,316),"Create a room or join one from BROWSE / DIRECT.",HORIZONTAL_ALIGNMENT_CENTER,W,15,Color("aebbb1"))
-		_button(Rect2(490,380,300,46),"BROWSE ROOMS",true)
+		draw_string(ui_font,Vector2(0,310),"NOT CONNECTED",HORIZONTAL_ALIGNMENT_CENTER,W,26,Color("f4dbab"))
+		draw_string(ui_font,Vector2(0,346),"Create a room or join one from BROWSE / DIRECT.",HORIZONTAL_ALIGNMENT_CENTER,W,15,Color("aebbb1"))
+		_button(Rect2(490,392,300,46),"BROWSE ROOMS",true)
 		return
-	draw_string(ui_font,Vector2(100,245),host_room_name.to_upper() if not host_room_name.is_empty() else "RANGER OPERATION",HORIZONTAL_ALIGNMENT_LEFT,700,24,Color("f4dbab"))
-	draw_string(ui_font,Vector2(100,272),"%s  •  %s" % ["BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP",net_status],HORIZONTAL_ALIGNMENT_LEFT,850,13,Color("aebbb1"))
+	draw_string(ui_font,Vector2(100,224),host_room_name.to_upper() if not host_room_name.is_empty() else "RANGER OPERATION",HORIZONTAL_ALIGNMENT_LEFT,760,24,Color("f4dbab"))
+	draw_string(ui_font,Vector2(100,252),"%s  |  %s" % ["BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP",net_status],HORIZONTAL_ALIGNMENT_LEFT,960,13,Color("aebbb1"))
 	if not host_public_address.is_empty():
-		draw_string(ui_font,Vector2(100,294),"PUBLIC  %s:%d" % [host_public_address,host_public_port],HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("91b58e"))
+		draw_string(ui_font,Vector2(100,276),"PUBLIC  %s:%d" % [host_public_address,host_public_port],HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("91b58e"))
 	else:
-		draw_string(ui_font,Vector2(100,294),"LAN / DIRECT  •  UDP %d" % room_port,HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("91b58e"))
-	if not host_room_id.is_empty(): draw_string(ui_font,Vector2(100,314),"DIRECTORY ID  %s" % host_room_id,HORIZONTAL_ALIGNMENT_LEFT,700,11,Color("87968c"))
-	draw_string(ui_font,Vector2(100,345),"CONNECTED OPERATORS",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f0e0be"))
+		draw_string(ui_font,Vector2(100,276),"LAN / DIRECT  |  UDP %d" % room_port,HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("91b58e"))
+	if not host_room_id.is_empty(): draw_string(ui_font,Vector2(100,298),"DIRECTORY ID  %s" % host_room_id,HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("87968c"))
+	draw_string(ui_font,Vector2(100,332),"CONNECTED OPERATORS",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f0e0be"))
+	draw_line(Vector2(100,342),Vector2(1180,342),Color("2f3f3b"),1.0)
 	var player_index: int = 0
 	for peer_key in room_players.keys():
 		var operator_name: String = str(room_players[peer_key])
 		var role: String = str(room_roles.get(peer_key,"player"))
-		var host_marker: String = "  • HOST" if str(peer_key) == "1" else ""
-		var role_marker: String = "  • SPECTATOR" if role == "spectator" else ("  • JOINING" if role == "pending" else "")
+		var host_marker: String = "  |  HOST" if str(peer_key) == "1" else ""
+		var role_marker: String = "  |  SPECTATOR" if role == "spectator" else ("  |  JOINING" if role == "pending" else "")
 		var column: int = player_index / 4
 		var row: int = player_index % 4
-		draw_string(ui_font,Vector2(100+column*500,375+row*25),"-  %s%s%s" % [operator_name,host_marker,role_marker],HORIZONTAL_ALIGNMENT_LEFT,470,14,Color("c9d5cc"))
+		draw_string(ui_font,Vector2(100+column*540,368+row*26),"-  %s%s%s" % [operator_name,host_marker,role_marker],HORIZONTAL_ALIGNMENT_LEFT,510,14,Color("c9d5cc"))
 		player_index += 1
-	draw_string(ui_font,Vector2(100,485),"%d player%s  •  %d spectator%s" % [_active_player_count(),"" if _active_player_count() == 1 else "s",room_players.size()-_active_player_count(),"" if room_players.size()-_active_player_count() == 1 else "s"],HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("87968c"))
+	draw_string(ui_font,Vector2(100,474),"%d player%s  |  %d spectator%s" % [_active_player_count(),"" if _active_player_count() == 1 else "s",room_players.size()-_active_player_count(),"" if room_players.size()-_active_player_count() == 1 else "s"],HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("8ea095"))
 	if net_host:
-		_button(Rect2(100,510,300,40),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
-		var mission_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d  •  %s" % [selected_level+1,LEVELS[selected_level].name]
-		_button(Rect2(420,510,300,40),mission_label,false)
-		_button(Rect2(740,510,300,42),"START / RESTART MATCH",true)
-		_button(Rect2(740,562,300,38),"LEAVE ROOM",false)
+		_button(_lobby_action_rect(0),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
+		var mission_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d  |  %s" % [selected_level+1,LEVELS[selected_level].name]
+		_button(_lobby_action_rect(1),mission_label,false)
+		_button(_lobby_action_rect(2),"START / RESTART MATCH",true)
+		_button(Rect2(832,548,348,44),"LEAVE ROOM",false)
 	else:
-		draw_string(ui_font,Vector2(100,520),"WAITING FOR THE HOST TO START THE MATCH",HORIZONTAL_ALIGNMENT_LEFT,650,15,Color("ffcf9c"))
-		_button(Rect2(740,510,300,42),"LEAVE ROOM",false)
+		draw_string(ui_font,Vector2(100,520),"WAITING FOR THE HOST TO START THE MATCH",HORIZONTAL_ALIGNMENT_LEFT,680,15,Color("ffcf9c"))
+		_button(_lobby_action_rect(2),"LEAVE ROOM",false)
 
 func _draw_connecting() -> void:
 	_draw_title_background()
-	_panel("CONNECTING TO ROOM")
-	draw_string(ui_font,Vector2(370,280),net_status,HORIZONTAL_ALIGNMENT_CENTER,540,18,Color("d3dbd1"))
-	_button(Rect2(445,520,390,55),"CANCEL",false)
+	_panel("CONNECTING TO ROOM", Rect2(390,210,500,300))
+	draw_string(ui_font,Vector2(416,334),net_status,HORIZONTAL_ALIGNMENT_CENTER,448,16,Color("d3dbd1"))
+	_button(_connecting_cancel_rect(),"CANCEL",false)
 
