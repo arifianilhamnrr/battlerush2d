@@ -156,12 +156,19 @@ var network_bullet_count := 0
 var network_seen_kills := 0
 var pending_touch: Dictionary = {}
 var touch_move := 0.0
-var touch_move_vector := Vector2.ZERO
-var movement_touch_id := -1
+var touch_move_left := false
+var touch_move_right := false
+var move_touch_id := -1
+var fire_touch_id := -1
+var touch_aim_vector := Vector2.ZERO
+var touch_aim_dir := Vector2.RIGHT
+var touch_aim_active := false
 var touch_jump := false
 var touch_jump_pressed := false
 var touch_jet := false
 var touch_fire := false
+var mouse_firing := false
+var mouse_touch_active := false
 var show_touch_controls := false
 var touch_controls_preview := false
 
@@ -185,8 +192,7 @@ func _ready() -> void:
 	username_input.placeholder_text = "CALLSIGN  (2-16 CHARACTERS)"
 	username_input.text = _sanitize_callsign(str(profile.get_value("profile", "callsign", "Ranger")))
 	username_input.max_length = 16
-	username_input.add_theme_font_override("font", ui_font)
-	username_input.add_theme_font_size_override("font_size", 20)
+	_style_text_input(username_input)
 	username_input.text_changed.connect(_on_callsign_changed)
 	username_input.text_submitted.connect(func(_text): _save_profile())
 	username_input.focus_exited.connect(_save_profile)
@@ -196,8 +202,7 @@ func _ready() -> void:
 	address_input.size = Vector2(390, 42)
 	address_input.placeholder_text = "HOST PUBLIC / LAN IP ADDRESS"
 	address_input.text = "127.0.0.1"
-	address_input.add_theme_font_override("font", ui_font)
-	address_input.add_theme_font_size_override("font_size", 20)
+	_style_text_input(address_input)
 	add_child(address_input)
 	port_input = _make_text_input("UDP PORT","24567",5)
 	room_name_input = _make_text_input("ROOM NAME","Ranger Operation",40)
@@ -238,13 +243,35 @@ func _ready() -> void:
 		sfx_players[sound_name] = player_node
 	if audio_output_available: music_player.play()
 
+func _style_text_input(input: LineEdit) -> void:
+	input.add_theme_font_override("font", ui_font)
+	input.add_theme_font_size_override("font_size", 16)
+	input.add_theme_color_override("font_color", Color("f4ecd8"))
+	input.add_theme_color_override("font_placeholder_color", Color("7d9289"))
+	input.add_theme_color_override("caret_color", Color("f0c369"))
+	input.add_theme_color_override("selection_color", Color("e0a64f", 0.35))
+	var normal_box := StyleBoxFlat.new()
+	normal_box.bg_color = Color("162226")
+	normal_box.border_color = Color("475a54")
+	normal_box.set_border_width_all(1)
+	normal_box.set_corner_radius_all(3)
+	normal_box.content_margin_left = 12
+	normal_box.content_margin_right = 12
+	normal_box.content_margin_top = 6
+	normal_box.content_margin_bottom = 6
+	var focus_box := normal_box.duplicate() as StyleBoxFlat
+	focus_box.bg_color = Color("1b2a2f")
+	focus_box.border_color = Color("e5b252")
+	focus_box.set_border_width_all(2)
+	input.add_theme_stylebox_override("normal", normal_box)
+	input.add_theme_stylebox_override("focus", focus_box)
+
 func _make_text_input(placeholder: String, default_text: String, max_length: int) -> LineEdit:
 	var input := LineEdit.new()
 	input.placeholder_text = placeholder
 	input.text = default_text
 	input.max_length = max_length
-	input.add_theme_font_override("font",ui_font)
-	input.add_theme_font_size_override("font_size",18)
+	_style_text_input(input)
 	add_child(input)
 	return input
 
@@ -488,6 +515,89 @@ func _process(delta: float) -> void:
 			ambience_player.stop()
 	queue_redraw()
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_handle_back_action()
+
+func _handle_back_action() -> void:
+	if screen == "playing":
+		_clear_gameplay_inputs()
+		local_paused = net_active and not net_host
+		screen = "pause"
+		if local_paused and multiplayer.has_multiplayer_peer():
+			server_submit_input.rpc_id(1,{"move":0.0,"jet":false,"jump":false,"fire":false,"reload":false,"weapon":weapon,"aim":Vector2(player.facing,0)})
+	elif screen == "pause" and (not net_active or net_host or local_paused):
+		if net_active and not net_host and not local_paused:
+			net_status = "The host controls shared pause."
+		else:
+			local_paused = false
+			screen = "playing"
+	elif screen == "settings":
+		_save_profile()
+		screen = settings_return_screen
+	elif screen in ["lobby", "connecting"]:
+		if net_active: _leave_network()
+		else: screen = "menu"
+
+func _clear_gameplay_inputs() -> void:
+	pending_touch.clear()
+	move_touch_id = -1
+	fire_touch_id = -1
+	touch_move = 0.0
+	touch_move_left = false
+	touch_move_right = false
+	touch_aim_vector = Vector2.ZERO
+	touch_jump = false
+	touch_jump_pressed = false
+	touch_jet = false
+	touch_fire = false
+	mouse_firing = false
+	mouse_touch_active = false
+
+func _handle_touch_press(touch_id: int, touch_ui: Vector2) -> bool:
+	if _hud_pause_button_rect().has_point(touch_ui):
+		_clear_gameplay_inputs()
+		local_paused = net_active and not net_host
+		screen = "pause"
+		return true
+	var control_name: String = _touch_button_at(touch_ui)
+	if control_name == "weapon":
+		weapon = posmod(weapon+1,WEAPON_NAMES.size())
+		return true
+	if control_name == "reload":
+		if net_active and not net_host: _send_network_input_edge_reload()
+		else: _reload()
+		return true
+	if control_name in ["left", "right"]:
+		move_touch_id = touch_id
+		pending_touch[touch_id] = touch_ui
+		_update_touch_controls()
+		return true
+	if control_name == "fire":
+		fire_touch_id = touch_id
+		pending_touch[touch_id] = touch_ui
+		_update_touch_controls()
+		return true
+	if control_name == "jump":
+		touch_jump_pressed = true
+		network_jump_pressed = true
+		pending_touch[touch_id] = touch_ui
+		_update_touch_controls()
+		return true
+	if control_name == "jet":
+		pending_touch[touch_id] = touch_ui
+		_update_touch_controls()
+		return true
+	return false
+
+func _handle_touch_release(touch_id: int) -> void:
+	pending_touch.erase(touch_id)
+	if move_touch_id == touch_id: move_touch_id = -1
+	if fire_touch_id == touch_id:
+		fire_touch_id = -1
+		touch_aim_vector = Vector2.ZERO
+	_update_touch_controls()
+
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F11:
 		_toggle_fullscreen()
@@ -496,10 +606,7 @@ func _input(event: InputEvent) -> void:
 		if screen == "playing":
 			match event.keycode:
 				KEY_ESCAPE:
-					local_paused = net_active and not net_host
-					screen = "pause"
-					if local_paused and multiplayer.has_multiplayer_peer():
-						server_submit_input.rpc_id(1,{"move":0.0,"jet":false,"jump":false,"fire":false,"reload":false,"weapon":weapon,"aim":Vector2(player.facing,0)})
+					_handle_back_action()
 				KEY_1: weapon = 0
 				KEY_2: weapon = 1
 				KEY_3: weapon = 2
@@ -513,76 +620,72 @@ func _input(event: InputEvent) -> void:
 					if (not net_active or net_host) and player.grounded:
 						player.vel.y = -450
 						_play_sfx("jump")
-		elif event.keycode == KEY_ESCAPE and screen == "pause" and (not net_active or net_host or local_paused):
-			if net_active and not net_host and not local_paused:
-				net_status = "The host controls shared pause."
-			else:
-				local_paused = false
-				screen = "playing"
-		elif event.keycode == KEY_ESCAPE and screen == "settings":
-			_save_profile()
-			screen = settings_return_screen
-		elif event.keycode == KEY_ESCAPE and screen in ["lobby", "connecting"]:
-			if net_active: _leave_network()
-			else: screen = "menu"
-	if event is InputEventMouseButton and event.pressed:
+		elif event.keycode == KEY_ESCAPE:
+			_handle_back_action()
+	if event is InputEventMouseButton:
+		# Ignore touch-emulated mouse events so touching movement/UI never misfires the weapon.
+		if event.device == InputEvent.DEVICE_ID_EMULATION: return
 		var mouse_ui: Vector2 = _ui_point(event.position)
-		last_mouse = _aim_point(event.position)
-		if screen == "playing" and event.button_index == MOUSE_BUTTON_LEFT:
-			if _hud_pause_button_rect().has_point(mouse_ui):
-				local_paused = net_active and not net_host
-				screen = "pause"
-			else:
-				var clicked_slot: int = _weapon_slot_at(mouse_ui)
-				if clicked_slot >= 0:
-					weapon = clicked_slot
-				elif not net_active or net_host:
-					_shoot(false)
-		elif screen == "playing" and event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			weapon = posmod(weapon + 1, WEAPON_NAMES.size())
-		elif screen == "playing" and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			weapon = posmod(weapon - 1, WEAPON_NAMES.size())
-		elif screen != "playing":
-			_handle_click(mouse_ui)
-	if event is InputEventScreenTouch:
-		if screen == "playing":
-			var touch_ui: Vector2 = _ui_point(event.position)
-			if event.pressed:
-				if _hud_pause_button_rect().has_point(touch_ui):
-					local_paused = net_active and not net_host
-					screen = "pause"
-				elif _touch_button_at(touch_ui) == "weapon":
-					weapon = posmod(weapon+1,WEAPON_NAMES.size())
-				elif _touch_button_at(touch_ui) == "reload":
-					if net_active and not net_host: _send_network_input_edge_reload()
-					else: _reload()
-				elif touch_ui.x < 300.0 and touch_ui.y > H-245.0:
-					movement_touch_id = event.index
-					pending_touch[event.index] = touch_ui
-				else:
-					if _touch_button_at(touch_ui) == "jump":
-						touch_jump_pressed = true
-						network_jump_pressed = true
-					if _touch_button_at(touch_ui) in ["fire","jump","jet"]:
-						pending_touch[event.index] = touch_ui
-					else:
-						# Tap a target to aim, then hold FIRE with another finger.
-						last_mouse = _aim_point(event.position)
-			else:
-				pending_touch.erase(event.index)
-				if movement_touch_id == event.index: movement_touch_id = -1
-			_update_touch_controls()
-		elif event.pressed:
-			_handle_click(_ui_point(event.position))
-	if event is InputEventScreenDrag and screen == "playing":
-		if int(event.index) == movement_touch_id:
-			pending_touch[event.index] = _ui_point(event.position)
-			_update_touch_controls()
-		else:
+		if not show_touch_controls:
 			last_mouse = _aim_point(event.position)
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				if screen == "playing":
+					if _hud_pause_button_rect().has_point(mouse_ui):
+						_clear_gameplay_inputs()
+						local_paused = net_active and not net_host
+						screen = "pause"
+					elif show_touch_controls:
+						if _handle_touch_press(-99, mouse_ui):
+							mouse_touch_active = true
+						mouse_firing = false
+					else:
+						var clicked_slot: int = _weapon_slot_at(mouse_ui)
+						if clicked_slot >= 0:
+							weapon = clicked_slot
+							mouse_firing = false
+						else:
+							mouse_firing = true
+							if not net_active or net_host: _shoot(false)
+				else:
+					_handle_click(mouse_ui)
+			else:
+				mouse_firing = false
+				if mouse_touch_active:
+					mouse_touch_active = false
+					_handle_touch_release(-99)
+		elif event.pressed and screen == "playing" and event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			weapon = posmod(weapon + 1, WEAPON_NAMES.size())
+		elif event.pressed and screen == "playing" and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			weapon = posmod(weapon - 1, WEAPON_NAMES.size())
+	if event is InputEventScreenTouch:
+		var touch_ui: Vector2 = _ui_point(event.position)
+		if screen == "playing":
+			if event.pressed:
+				_handle_touch_press(int(event.index), touch_ui)
+			else:
+				_handle_touch_release(int(event.index))
+		elif event.pressed:
+			_handle_click(touch_ui)
+	if event is InputEventScreenDrag:
+		var drag_ui: Vector2 = _ui_point(event.position)
+		if screen == "playing":
+			if pending_touch.has(int(event.index)):
+				pending_touch[int(event.index)] = drag_ui
+				_update_touch_controls()
+		elif screen == "settings":
+			_handle_click(drag_ui)
 	if event is InputEventMouseMotion:
-		last_mouse = _aim_point(event.position)
-		if screen == "settings" and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT): _handle_click(_ui_point(event.position))
+		if event.device == InputEvent.DEVICE_ID_EMULATION: return
+		var motion_ui: Vector2 = _ui_point(event.position)
+		if mouse_touch_active and screen == "playing":
+			if pending_touch.has(-99):
+				pending_touch[-99] = motion_ui
+				_update_touch_controls()
+		elif not show_touch_controls:
+			last_mouse = _aim_point(event.position)
+		if screen == "settings" and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			_handle_click(motion_ui)
 
 func _play_sfx(sound_name: String) -> void:
 	if not audio_output_available: return
@@ -608,6 +711,7 @@ func _load_audio_settings() -> void:
 		fullscreen_enabled = bool(config.get_value("display","fullscreen",true))
 		screen_shake_enabled = bool(config.get_value("display","screen_shake",true))
 		touch_controls_preview = bool(config.get_value("display","touch_preview",false))
+	show_touch_controls = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() or touch_controls_preview
 	_apply_display_settings()
 
 func _save_audio_settings() -> void:
@@ -642,39 +746,84 @@ func _update_overlay_visibility() -> void:
 		_sync_control_positions()
 
 func _update_touch_controls() -> void:
-	touch_move_vector = Vector2.ZERO
 	touch_move = 0.0
+	touch_move_left = false
+	touch_move_right = false
 	touch_jump = false
 	touch_jet = false
 	touch_fire = false
+	var layout: Dictionary = _touch_layout()
+	var left_rect: Rect2 = layout["left"]
+	var right_rect: Rect2 = layout["right"]
+	var move_zone := Rect2(left_rect.position.x - 28.0, left_rect.position.y - 28.0, right_rect.end.x - left_rect.position.x + 56.0, left_rect.size.y + 56.0)
+	var move_mid_x: float = (left_rect.end.x + right_rect.position.x) * 0.5
 	for touch_id in pending_touch.keys():
-		var touch_pos: Vector2 = pending_touch[touch_id]
-		var point: Vector2 = touch_pos
-		if int(touch_id) == movement_touch_id:
-			var stick_center: Vector2 = _touch_layout()["stick"]
-			touch_move_vector = (point - stick_center).limit_length(58.0) / 58.0
-			touch_move = touch_move_vector.x
-		elif _touch_button_at(point) == "fire": touch_fire = true
-		elif _touch_button_at(point) == "jump": touch_jump = true
-		elif _touch_button_at(point) == "jet": touch_jet = true
+		var tid: int = int(touch_id)
+		var point: Vector2 = pending_touch[touch_id]
+		if tid == move_touch_id:
+			if move_zone.has_point(point):
+				if point.x < move_mid_x:
+					touch_move_left = true
+					touch_move = -1.0
+				else:
+					touch_move_right = true
+					touch_move = 1.0
+		elif tid == fire_touch_id:
+			touch_fire = true
+			var fire_center: Vector2 = layout["fire"]
+			var delta_vec: Vector2 = point - fire_center
+			var clamped_vec: Vector2 = delta_vec.limit_length(44.0)
+			touch_aim_vector = clamped_vec / 44.0
+			if delta_vec.length() > 7.0:
+				touch_aim_dir = delta_vec.normalized()
+				touch_aim_active = true
+		else:
+			var btn: String = _touch_button_at(point)
+			if btn == "jump": touch_jump = true
+			elif btn == "jet": touch_jet = true
+	if not touch_fire:
+		touch_aim_vector = Vector2.ZERO
+		if touch_move != 0.0:
+			touch_aim_active = false
 
 func _touch_layout() -> Dictionary:
 	return {
-		"stick":Vector2(132.0,H-118.0),
-		"weapon":Vector2(692.0,H-86.0),
-		"reload":Vector2(796.0,H-86.0),
-		"fire":Vector2(W-224.0,H-116.0),
-		"jump":Vector2(W-96.0,H-96.0),
-		"jet":Vector2(W-96.0,H-208.0)
+		"left":Rect2(56.0,576.0,92.0,92.0),
+		"right":Rect2(164.0,576.0,92.0,92.0),
+		"weapon":Vector2(746.0,630.0),
+		"reload":Vector2(842.0,630.0),
+		"fire":Vector2(1056.0,600.0),
+		"jump":Vector2(1194.0,624.0),
+		"jet":Vector2(1194.0,512.0)
 	}
 
 func _touch_button_at(point: Vector2) -> String:
 	var layout: Dictionary = _touch_layout()
-	for button_name in ["weapon","reload","fire","jump","jet"]:
-		var radius: float = 68.0 if button_name == "fire" else (50.0 if button_name in ["jump","jet"] else 46.0)
-		if point.distance_to(layout[button_name]) <= radius:
-			return button_name
+	if (layout["left"] as Rect2).grow(6.0).has_point(point): return "left"
+	if (layout["right"] as Rect2).grow(6.0).has_point(point): return "right"
+	if point.distance_to(layout["fire"]) <= 74.0: return "fire"
+	if point.distance_to(layout["jump"]) <= 50.0: return "jump"
+	if point.distance_to(layout["jet"]) <= 50.0: return "jet"
+	if point.distance_to(layout["weapon"]) <= 44.0: return "weapon"
+	if point.distance_to(layout["reload"]) <= 44.0: return "reload"
 	return ""
+
+func _current_aim_direction(player_pos: Vector2, keyboard_aim: bool = false) -> Vector2:
+	if keyboard_aim:
+		var kb := Vector2(float(player["facing"]), 0.0)
+		if Input.is_key_pressed(KEY_UP): kb.y = -0.65
+		elif Input.is_key_pressed(KEY_DOWN): kb.y = 0.65
+		return kb.normalized()
+	if show_touch_controls:
+		if touch_fire and touch_aim_vector.length() > 0.14:
+			return touch_aim_vector.normalized()
+		if touch_aim_active and touch_aim_dir.length() > 0.1:
+			return touch_aim_dir.normalized()
+		return Vector2(float(player["facing"]), 0.0)
+	var aim: Vector2 = last_mouse + Vector2(camera_x, 0.0) - player_pos + Vector2(0.0, 13.0)
+	if aim.length() < 5.0:
+		return Vector2(float(player["facing"]), 0.0)
+	return aim.normalized()
 
 func _random_join_code() -> String:
 	var alphabet := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -1109,9 +1258,8 @@ func _send_network_input(delta: float) -> void:
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): move_x -= 1.0
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): move_x += 1.0
 	move_x += touch_move
-	var aim: Vector2 = last_mouse + Vector2(camera_x,0.0) - player.pos + Vector2(0,13)
-	if aim.length() < 3.0: aim = Vector2(player.facing,0)
-	var input_packet := {"move":clampf(move_x,-1.0,1.0), "jet":Input.is_key_pressed(KEY_SHIFT) or touch_jet, "jump":network_jump_pressed, "fire":Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_K) or touch_fire, "reload":network_reload_pressed, "weapon":weapon, "aim":aim.normalized()}
+	var aim: Vector2 = _current_aim_direction(player.pos, false)
+	var input_packet := {"move":clampf(move_x,-1.0,1.0), "jet":Input.is_key_pressed(KEY_SHIFT) or touch_jet, "jump":network_jump_pressed, "fire":mouse_firing or Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_K) or touch_fire, "reload":network_reload_pressed, "weapon":weapon, "aim":aim}
 	server_submit_input.rpc_id(1,input_packet)
 	network_jump_pressed = false
 	touch_jump_pressed = false
@@ -1371,6 +1519,8 @@ func _start_level(index: int) -> void:
 	player_deaths = 0
 	player_died = false
 	level_transition_alpha = 0.9
+	_clear_gameplay_inputs()
+	touch_aim_active = false
 	player = {"pos":Vector2(120, 535), "vel":Vector2.ZERO, "health":100.0, "fuel":100.0, "grounded":false, "facing":1.0, "invuln":0.0}
 	ammo = [12, 30, 6, 5, 60]
 	reserve_ammo = [0, 90, 24, 20, 180]
@@ -1529,6 +1679,8 @@ func _update_game(delta: float) -> void:
 	move += touch_move
 	move = clampf(move, -1.0, 1.0)
 	if move != 0: player.facing = signf(move)
+	if show_touch_controls and touch_fire and touch_aim_vector.length() > 0.16 and absf(touch_aim_vector.x) > 0.14:
+		player.facing = signf(touch_aim_vector.x)
 	player.vel.x = move * 260
 	if touch_jump_pressed and player.grounded:
 		player.vel.y = -450.0
@@ -1557,7 +1709,7 @@ func _update_game(delta: float) -> void:
 	var camera_target: float = _camera_target_for(_spectator_focus_x())
 	camera_x = lerpf(camera_x, camera_target, 1.0 - exp(-6.0 * delta))
 	if player.pos.y > 800: _damage_player(100)
-	if player.health > 0.0 and (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or touch_fire):
+	if player.health > 0.0 and (mouse_firing or touch_fire):
 		_shoot(false)
 	elif player.health > 0.0 and (Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_K)):
 		_shoot(true)
@@ -1662,10 +1814,12 @@ func _update_game(delta: float) -> void:
 					team_alive = true
 					if extraction_rect.has_point(teammate.pos): team_at_extraction = true
 		if (net_active and net_host and not team_alive) or (not net_active and player.health <= 0.0):
+			_clear_gameplay_inputs()
 			screen = "gameover"
 		elif _alive_count() == 0:
 			extraction_open = true
 			if (net_active and net_host and team_at_extraction) or (not net_active and extraction_rect.has_point(player.pos)):
+				_clear_gameplay_inputs()
 				screen = "victory"
 				var previous_unlock: int = unlocked_level
 				unlocked_level = maxi(unlocked_level, mini(LEVELS.size() - 1, level_index + 1))
@@ -1853,14 +2007,7 @@ func _shoot(keyboard_aim: bool = false) -> void:
 	shots_fired += 1
 	fire_timer = FIRE_DELAYS[weapon]
 	var player_position: Vector2 = player["pos"]
-	var aim: Vector2
-	if keyboard_aim:
-		aim = Vector2(float(player["facing"]), 0.0)
-		if Input.is_key_pressed(KEY_UP): aim.y = -0.65
-		elif Input.is_key_pressed(KEY_DOWN): aim.y = 0.65
-	else:
-		aim = last_mouse + Vector2(camera_x, 0.0) - player_position + Vector2(0.0, 13.0)
-		if aim.length() < 5.0: aim = Vector2(float(player["facing"]), 0.0)
+	var aim: Vector2 = _current_aim_direction(player_position, keyboard_aim)
 	var count: int = 7 if weapon == 2 else 1
 	for i in count:
 		var spread: float = deg_to_rad(randf_range(-14,14)) if weapon == 2 else (0.0 if weapon == 3 else randf_range(-0.07,0.07) if weapon == 4 else randf_range(-0.025,0.025))
@@ -2118,9 +2265,9 @@ func _draw_app_backdrop() -> void:
 func _draw_notice() -> void:
 	var width: float = clampf(ui_font.get_string_size(ui_notice,HORIZONTAL_ALIGNMENT_LEFT,-1,15).x+48.0,260.0,720.0)
 	var rect := Rect2((W-width)*0.5,H-64.0,width,38.0)
-	draw_rect(rect.grow(2),Color(0,0,0,0.35),true)
+	draw_rect(Rect2(rect.position+Vector2(0,3),rect.size),Color(0,0,0,0.34),true)
 	draw_rect(rect,Color(0.07,0.11,0.12,0.96),true)
-	draw_rect(Rect2(rect.position,Vector2(4,rect.size.y)),Color("e0a64f"),true)
+	draw_rect(rect,Color("d9a44c"),false,1.5)
 	draw_string(ui_font,rect.position+Vector2(0,25),ui_notice,HORIZONTAL_ALIGNMENT_CENTER,rect.size.x,15,Color("f2e5c9"))
 
 func _draw_corner_logo() -> void:
@@ -2828,8 +2975,7 @@ func _draw_player_character(pos: Vector2, facing: float, hp: float, weapon_overr
 	draw_rect(Rect2(pos.x-7,pos.y-37,14,7), Color("667253"), true)
 	draw_circle(pos+Vector2(5*flip,-17), 2.0, Color("232b2d"))
 	draw_line(pos+Vector2(3*flip,-11),pos+Vector2(7*flip,-10),Color("965f51"),1.5)
-	var aim: Vector2 = aim_override if aim_override.length() > 0.01 else last_mouse + Vector2(camera_x, 0.0) - pos + Vector2(0,13)
-	var gun_direction: Vector2 = aim.normalized() if aim.length() > 2.0 else Vector2(flip,0)
+	var gun_direction: Vector2 = aim_override.normalized() if aim_override.length() > 0.01 else _current_aim_direction(pos, false)
 	var gun_side: Vector2 = Vector2(-gun_direction.y,gun_direction.x)
 	var gun_start: Vector2 = pos + Vector2(6.0*flip,-8.0)
 	var gun_lengths: Array[float] = [24.0,32.0,27.0,42.0,34.0]
@@ -3039,8 +3185,7 @@ func _draw_hud() -> void:
 func _draw_spectator_banner() -> void:
 	var banner := Rect2(380.0,96.0,520.0,38.0)
 	draw_rect(banner,Color(0.06,0.09,0.11,0.92),true)
-	draw_rect(banner,Color("5d6f68"),false,1.0)
-	draw_rect(Rect2(banner.position,Vector2(4,banner.size.y)),Color("ffbb7a"),true)
+	draw_rect(banner,Color("d99e63"),false,1.5)
 	var label: String = "SPECTATING  |  %s  |  ESC FOR MENU" % str(player.get("name","RANGER")).to_upper() if net_role == "spectator" else "ELIMINATED  |  SPECTATING  |  ESC FOR MENU"
 	draw_string(ui_font,Vector2(banner.position.x+12,banner.position.y+25),label,HORIZONTAL_ALIGNMENT_CENTER,banner.size.x-24,14,Color("ffcf9c"))
 
@@ -3056,27 +3201,86 @@ func _draw_weapon_slots() -> void:
 
 func _draw_touch_controls() -> void:
 	var layout: Dictionary = _touch_layout()
-	var stick_center: Vector2 = layout["stick"]
-	var stick_offset: Vector2 = touch_move_vector * 58.0
-	draw_circle(stick_center,72.0,Color(0.035,0.055,0.07,0.36))
-	draw_arc(stick_center,70.0,0.0,TAU,48,Color(0.93,0.94,0.91,0.82),4.0)
-	draw_circle(stick_center+stick_offset,34.0,Color(0.33,0.40,0.48,0.78))
-	draw_arc(stick_center+stick_offset,33.0,0.0,TAU,40,Color(1.0,1.0,0.98,0.95),3.5)
-	draw_line(stick_center+Vector2(-10,0),stick_center+Vector2(10,0),Color(1,1,1,0.48),2.5)
-	draw_line(stick_center+Vector2(0,-10),stick_center+Vector2(0,10),Color(1,1,1,0.48),2.5)
-	_draw_touch_button(layout["weapon"],40.0,"WPN %d" % (weapon+1),false,Color("d5a54e"))
-	_draw_touch_button(layout["reload"],40.0,"RELOAD",false,Color("82a9b6"))
-	_draw_touch_button(layout["fire"],62.0,"FIRE",touch_fire,Color("e56550"))
-	_draw_touch_button(layout["jump"],44.0,"JUMP",touch_jump_pressed,Color("e8e6d7"))
-	_draw_touch_button(layout["jet"],44.0,"JET",touch_jet,Color("f3bd4e"))
+	# Left-hand movement cluster: crisp LEFT / RIGHT arrow buttons (never triggers fire).
+	_draw_touch_arrow_button(layout["left"], -1.0, touch_move_left)
+	_draw_touch_arrow_button(layout["right"], 1.0, touch_move_right)
+	# Bottom utility cluster: weapon switcher & reload, grouped tightly away from thumbs.
+	_draw_touch_icon_button(layout["weapon"], 38.0, "weapon", "WPN %d" % (weapon+1), false, Color("d5a54e"))
+	_draw_touch_icon_button(layout["reload"], 38.0, "reload", "RELOAD", reload_timer > 0.0, Color("7eb3bf"))
+	# Right-hand primary action: 360-degree Fire Analog stick with vector reticle icon.
+	_draw_touch_fire_analog(layout["fire"], 68.0)
+	# Right-edge vertical mobility column: JUMP and JET aligned cleanly on the outer arc.
+	_draw_touch_icon_button(layout["jump"], 44.0, "jump", "JUMP", touch_jump or touch_jump_pressed, Color("e6e4d5"))
+	_draw_touch_icon_button(layout["jet"], 44.0, "jet", "JET", touch_jet, Color("f0b94b"))
 
-func _draw_touch_button(center: Vector2, radius: float, label: String, pressed: bool, accent: Color) -> void:
-	var fill: Color = Color(accent.r,accent.g,accent.b,0.44 if pressed else 0.24)
-	draw_circle(center,radius,Color(0.035,0.055,0.07,0.40))
-	draw_circle(center,radius-5.0,fill)
-	draw_arc(center,radius-2.0,0.0,TAU,40,Color(0.96,0.96,0.92,0.92),3.5)
-	var font_size: int = 18 if radius >= 58.0 else (15 if label.length() <= 4 else 13)
-	draw_string(ui_font,center+Vector2(-radius,float(font_size)*0.36),label,HORIZONTAL_ALIGNMENT_CENTER,radius*2.0,font_size,Color("fff3db"))
+func _draw_touch_arrow_button(rect: Rect2, dir: float, pressed: bool) -> void:
+	var center: Vector2 = rect.get_center()
+	var bg: Color = Color(0.18,0.26,0.28,0.82) if pressed else Color(0.05,0.09,0.10,0.62)
+	var border: Color = Color("f0c369") if pressed else Color(0.76,0.83,0.79,0.72)
+	var arrow_color: Color = Color("fff3d8") if pressed else Color("dce6df")
+	draw_rect(Rect2(rect.position + Vector2(0, 3), rect.size), Color(0,0,0,0.28), true)
+	draw_rect(rect, bg, true)
+	draw_rect(rect, border, false, 2.5 if pressed else 2.0)
+	var tip := center + Vector2(18.0 * dir, 0.0)
+	var top_pt := center + Vector2(-12.0 * dir, -17.0)
+	var bot_pt := center + Vector2(-12.0 * dir, 17.0)
+	var inner_notch := center + Vector2(-5.0 * dir, 0.0)
+	draw_colored_polygon(PackedVector2Array([tip, top_pt, inner_notch, bot_pt]), arrow_color)
+
+func _draw_touch_fire_analog(center: Vector2, outer_radius: float) -> void:
+	var accent: Color = Color("e8644c")
+	var active: bool = touch_fire
+	var knob_pos: Vector2 = center + touch_aim_vector * 44.0
+	# Soft drop shadow + dark translucent base dial.
+	draw_circle(center + Vector2(0, 3), outer_radius + 1.0, Color(0,0,0,0.26))
+	draw_circle(center, outer_radius, Color(0.05,0.08,0.09,0.58))
+	draw_circle(center, outer_radius - 6.0, Color(accent.r, accent.g, accent.b, 0.16 if active else 0.08))
+	draw_arc(center, outer_radius - 2.0, 0.0, TAU, 56, Color("ff9f80") if active else Color(0.92,0.76,0.70,0.78), 3.0)
+	# Subtle 4-way dial ticks on the outer ring.
+	for i in 4:
+		var a: float = float(i) * PI * 0.5
+		var d := Vector2(cos(a), sin(a))
+		draw_line(center + d * (outer_radius - 11.0), center + d * (outer_radius - 4.0), Color(1,0.92,0.85,0.45), 2.0)
+	# Directional arc along the outer rim when dragging to aim.
+	if active and touch_aim_vector.length() > 0.15:
+		var aim_angle: float = touch_aim_vector.angle()
+		draw_arc(center, outer_radius - 2.0, aim_angle - 0.55, aim_angle + 0.55, 20, Color("ffd17a"), 4.5)
+	# Movable inner thumb knob with crisp vector crosshair/fire reticle icon.
+	var knob_r: float = 28.0
+	draw_circle(knob_pos + Vector2(0, 2), knob_r, Color(0,0,0,0.32))
+	draw_circle(knob_pos, knob_r, Color("c44734") if active else Color("8c382c"))
+	draw_arc(knob_pos, knob_r - 1.5, 0.0, TAU, 36, Color("ffe8c2") if active else Color("f0b79e"), 2.5)
+	var icon_col: Color = Color("fff6e0")
+	draw_arc(knob_pos, 10.5, 0.0, TAU, 28, icon_col, 2.2)
+	draw_line(knob_pos + Vector2(-16.0, 0.0), knob_pos + Vector2(-6.5, 0.0), icon_col, 2.2)
+	draw_line(knob_pos + Vector2(6.5, 0.0), knob_pos + Vector2(16.0, 0.0), icon_col, 2.2)
+	draw_line(knob_pos + Vector2(0.0, -16.0), knob_pos + Vector2(0.0, -6.5), icon_col, 2.2)
+	draw_line(knob_pos + Vector2(0.0, 6.5), knob_pos + Vector2(0.0, 16.0), icon_col, 2.2)
+	draw_circle(knob_pos, 2.6, Color("ffd36a") if active else icon_col)
+
+func _draw_touch_icon_button(center: Vector2, radius: float, icon: String, label: String, pressed: bool, accent: Color) -> void:
+	draw_circle(center + Vector2(0, 3), radius, Color(0,0,0,0.26))
+	draw_circle(center, radius, Color(0.05,0.08,0.09,0.62))
+	draw_circle(center, radius - 4.0, Color(accent.r, accent.g, accent.b, 0.38 if pressed else 0.16))
+	draw_arc(center, radius - 1.5, 0.0, TAU, 40, accent.lightened(0.25) if pressed else Color(0.88,0.91,0.87,0.82), 2.5)
+	var ic := Color("fff5dc")
+	var ic_pos := center + Vector2(0.0, -7.0)
+	match icon:
+		"jump":
+			draw_polyline(PackedVector2Array([ic_pos + Vector2(-9, 3), ic_pos + Vector2(0, -7), ic_pos + Vector2(9, 3)]), ic, 2.8, true)
+			draw_line(ic_pos + Vector2(0, -6), ic_pos + Vector2(0, 8), ic, 2.6)
+		"jet":
+			draw_polyline(PackedVector2Array([ic_pos + Vector2(-9, -1), ic_pos + Vector2(0, -9), ic_pos + Vector2(9, -1)]), ic, 2.6, true)
+			draw_polyline(PackedVector2Array([ic_pos + Vector2(-9, 6), ic_pos + Vector2(0, -2), ic_pos + Vector2(9, 6)]), Color("ffd36a"), 2.6, true)
+		"reload":
+			draw_arc(ic_pos, 8.0, -0.5, TAU - 1.4, 24, ic, 2.4)
+			var tip := ic_pos + Vector2(cos(-0.5), sin(-0.5)) * 8.0
+			draw_colored_polygon(PackedVector2Array([tip + Vector2(3, 1), tip + Vector2(-3, -5), tip + Vector2(-4, 3)]), ic)
+		"weapon":
+			draw_rect(Rect2(ic_pos.x - 10.0, ic_pos.y - 3.5, 18.0, 5.5), ic, true)
+			draw_rect(Rect2(ic_pos.x - 5.0, ic_pos.y + 1.5, 5.0, 6.5), ic, true)
+			draw_rect(Rect2(ic_pos.x + 8.0, ic_pos.y - 2.5, 4.0, 3.0), Color("f0c369"), true)
+	draw_string(ui_font, center + Vector2(-radius, 18.0), label, HORIZONTAL_ALIGNMENT_CENTER, radius * 2.0, 11, Color("f6ebd0"))
 
 func _draw_bar(pos: Vector2, width: float, height: float, value: float, color: Color, label: String, readout: String = "") -> void:
 	draw_string(ui_font, pos+Vector2(0,-4), label, HORIZONTAL_ALIGNMENT_LEFT, width*0.65, 12, Color("c5d0c9"))
@@ -3128,13 +3332,11 @@ func _draw_menu() -> void:
 	if hero_texture != null:
 		draw_texture_rect(hero_texture,hero,false)
 		draw_rect(hero,Color(0.03,0.06,0.07,0.58),true)
-	draw_rect(hero,Color("52665f"),false,1.0)
+	draw_rect(hero,Color("52665f"),false,1.5)
 	draw_rect(Rect2(hero.position,Vector2(hero.size.x,4)),Color("e0a64f"),true)
-	draw_rect(Rect2(hero.position,Vector2(6,hero.size.y)),Color("e0a64f"),true)
-	draw_string(ui_font,hero.position+Vector2(26,42),"NEXT OPERATION  |  %02d OF %02d" % [unlocked_level+1,LEVELS.size()],HORIZONTAL_ALIGNMENT_LEFT,460,12,Color("b8c9bd"))
-	draw_string(ui_font,hero.position+Vector2(26,78),LEVELS[unlocked_level].name,HORIZONTAL_ALIGNMENT_LEFT,500,26,Color("f6e4bf"))
-	draw_string(ui_font,hero.position+Vector2(26,108),LEVELS[unlocked_level].objective,HORIZONTAL_ALIGNMENT_LEFT,500,14,Color("d8b56d"))
-	draw_string(ui_font,hero.position+Vector2(26,136),LEVELS[unlocked_level].description,HORIZONTAL_ALIGNMENT_LEFT,500,14,Color("c0cec4"))
+	draw_string(ui_font,hero.position+Vector2(26,48),LEVELS[unlocked_level].name,HORIZONTAL_ALIGNMENT_LEFT,500,26,Color("f6e4bf"))
+	draw_string(ui_font,hero.position+Vector2(26,76),"MISSION %02d OF %02d  |  %s" % [unlocked_level+1,LEVELS.size(),LEVELS[unlocked_level].objective],HORIZONTAL_ALIGNMENT_LEFT,500,13,Color("d8b56d"))
+	draw_string(ui_font,hero.position+Vector2(26,104),LEVELS[unlocked_level].description,HORIZONTAL_ALIGNMENT_LEFT,500,14,Color("c8d6cc"))
 	var cleared_stars: int = mini(profile_stars,LEVELS.size())
 	var footer_band := Rect2(hero.position.x+20,hero.end.y-76,hero.size.x-40,56)
 	draw_rect(footer_band,Color(0.05,0.09,0.10,0.84),true)
@@ -3203,15 +3405,14 @@ func _draw_panel_rect(rect: Rect2, accent: Color = Color("e0a64f")) -> void:
 
 func _button(rect: Rect2, label: String, primary: bool) -> void:
 	var hover: bool = rect.has_point(ui_mouse)
-	var fill: Color = Color("a65d38") if primary else Color("223033")
+	var fill: Color = Color("a65d38") if primary else Color("202e32")
 	if hover: fill = fill.lightened(0.10)
 	if primary and hover: fill = fill.lightened(0.06)
-	draw_rect(Rect2(rect.position+Vector2(0,3),rect.size),Color(0,0,0,0.30),true)
+	draw_rect(Rect2(rect.position+Vector2(0,3),rect.size),Color(0,0,0,0.28),true)
 	draw_rect(rect,fill,true)
-	draw_rect(rect,Color("f0c369") if primary else (Color("9fb5a8") if hover else Color("53645d")),false,2)
-	draw_rect(Rect2(rect.position,Vector2(5,rect.size.y)),Color("f1c15f") if primary else Color("7d9689"),true)
+	draw_rect(rect,Color("f0c369") if primary else (Color("9fb5a8") if hover else Color("4b5d57")),false,2.0 if primary else 1.5)
 	var font_size: int = 16 if rect.size.y >= 44.0 else 14
-	draw_string(ui_font,rect.position+Vector2(12,rect.size.y*0.5+float(font_size)*0.36),label,HORIZONTAL_ALIGNMENT_CENTER,rect.size.x-24,font_size,Color("fff3d8"))
+	draw_string(ui_font,rect.position+Vector2(14,rect.size.y*0.5+float(font_size)*0.36),label,HORIZONTAL_ALIGNMENT_CENTER,rect.size.x-28,font_size,Color("fff3d8"))
 
 func _draw_settings() -> void:
 	_draw_title_background()
