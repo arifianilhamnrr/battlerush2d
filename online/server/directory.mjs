@@ -271,15 +271,18 @@ server.on("upgrade", (req, clientSocket, head) => {
   }
 
   const upstream = net.connect(target.port, target.host, () => {
-    const headerLines = [`GET / HTTP/1.1`];
-    for (let i = 0; i < req.rawHeaders.length; i += 2) {
-      const name = req.rawHeaders[i];
-      const value = req.rawHeaders[i + 1];
-      if (name.toLowerCase() === "host") {
-        headerLines.push(`Host: ${target.host}:${target.port}`);
-      } else {
-        headerLines.push(`${name}: ${value}`);
-      }
+    const wsKey = req.headers["sec-websocket-key"] || "";
+    const wsVer = req.headers["sec-websocket-version"] || "13";
+    const headerLines = [
+      "GET / HTTP/1.1",
+      `Host: ${target.host}:${target.port}`,
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      `Sec-WebSocket-Key: ${wsKey}`,
+      `Sec-WebSocket-Version: ${wsVer}`,
+    ];
+    if (req.headers["sec-websocket-protocol"]) {
+      headerLines.push(`Sec-WebSocket-Protocol: ${req.headers["sec-websocket-protocol"]}`);
     }
     upstream.write(headerLines.join("\r\n") + "\r\n\r\n");
     if (head && head.length > 0) upstream.write(head);
