@@ -5,6 +5,7 @@ builds/
 *.keystore
 *.jks
 online/worker/node_modules/
+online/server/node_modules/
 online/worker/.dev.vars
 online/worker/.wrangler/
 tools/jdk/

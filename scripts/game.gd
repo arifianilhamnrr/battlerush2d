@@ -58,6 +58,7 @@ var ui_notice := ""
 var ui_notice_timer := 0.0
 var last_control_screen := ""
 var room_directory: RoomDirectory
+var relay_peer: RelayMultiplayerPeer = null
 var directory_url := ""
 var room_list: Array = []
 var room_list_status := ""
@@ -141,7 +142,7 @@ var settings_return_screen := "menu"
 var local_paused := false
 var username_input: LineEdit
 var address_input: LineEdit
-var net_status := "Create a room or join a host by IP address."
+var net_status := "Create a room or join by room code."
 var net_host := false
 var net_active := false
 var dedicated_server := false
@@ -218,16 +219,16 @@ func _ready() -> void:
 	address_input = LineEdit.new()
 	address_input.position = Vector2(445, 350)
 	address_input.size = Vector2(390, 42)
-	address_input.placeholder_text = "WSS URL OR LAN IP ADDRESS"
-	address_input.text = "wss://battlerush2d.projectar.web.id/coop"
+	address_input.placeholder_text = "ROOM CODE OR LAN IP"
+	address_input.text = ""
 	_style_text_input(address_input)
 	add_child(address_input)
-	port_input = _make_text_input("PORT (LAN UDP)","443",5)
+	port_input = _make_text_input("PORT (LAN UDP)","24567",5)
 	room_name_input = _make_text_input("ROOM NAME","Ranger Operation",40)
-	public_address_input = _make_text_input("PLAYIT.GG PUBLIC ADDRESS","",120)
+	public_address_input = _make_text_input("PUBLIC ADDRESS","",120)
 	public_port_input = _make_text_input("PUBLIC PORT","24567",5)
-	code_input = _make_text_input("PRIVATE ROOM CODE","",12)
-	directory_input = _make_text_input("https://your-worker.workers.dev","",200)
+	code_input = _make_text_input("ROOM CODE (E.G. K7M-4P2)","",12)
+	directory_input = _make_text_input("https://battlerush2d.projectar.web.id","",200)
 	room_directory = RoomDirectory.new()
 	add_child(room_directory)
 	_load_online_config()
@@ -395,7 +396,7 @@ func _save_online_config() -> void:
 	_refresh_room_list()
 
 func _sanitize_room_code(value: String) -> String:
-	var allowed: String = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	var allowed: String = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	var output: String = ""
 	for i in value.length():
 		var character: String = value.substr(i,1).to_upper()
@@ -403,23 +404,65 @@ func _sanitize_room_code(value: String) -> String:
 		if output.length() >= 12: break
 	return output
 
+func _is_probable_room_code(value: String) -> bool:
+	var trimmed: String = value.strip_edges()
+	if trimmed.is_empty(): return false
+	if trimmed.contains(".") or trimmed.contains(":") or trimmed.contains("/"): return false
+	var cleaned: String = _sanitize_room_code(trimmed)
+	return cleaned.length() == 6
+
+func _relay_ws_url() -> String:
+	var base: String = directory_url.strip_edges().trim_suffix("/")
+	if base.is_empty():
+		base = "https://battlerush2d.projectar.web.id"
+	if base.begins_with("https://"):
+		return "wss://" + base.substr(8) + "/ws"
+	if base.begins_with("http://"):
+		return "ws://" + base.substr(7) + "/ws"
+	if base.begins_with("wss://") or base.begins_with("ws://"):
+		return base if base.ends_with("/ws") else base + "/ws"
+	return "wss://" + base + "/ws"
+
+func _sync_relay_room_meta() -> void:
+	if relay_peer == null or not net_host: return
+	relay_peer.update_room_meta({
+		"name": host_room_name,
+		"mode": match_mode,
+		"mission": selected_level,
+		"is_private": host_private,
+		"players": _active_player_count(),
+		"spectators": maxi(0, room_players.size() - _active_player_count()),
+		"state": "PLAYING" if match_running else "WAITING"
+	})
+
 func _refresh_room_list() -> void:
 	if room_directory == null: return
 	if not room_directory.is_configured():
 		room_list = []
-		room_list_status = "Set a Cloudflare Worker URL in HOST ROOM, or paste one here, to browse public rooms."
+		room_list_status = "Online relay server is not configured."
 		queue_redraw()
 		return
-	room_list_status = "Refreshing room directory..."
+	room_list_status = "Refreshing public rooms..."
 	queue_redraw()
 	var result: Dictionary = await room_directory.fetch_rooms()
 	if result.get("ok",false):
 		room_list = result.get("rooms",[])
 		if not (room_list is Array): room_list = []
-		room_list_status = "%d public room%s available." % [room_list.size(),"" if room_list.size() == 1 else "s"]
+		if not selected_room.is_empty():
+			var sel_id: String = str(selected_room.get("id",""))
+			var still_exists: bool = false
+			for item in room_list:
+				if str(item.get("id","")) == sel_id:
+					selected_room = item
+					still_exists = true
+					break
+			if not still_exists:
+				selected_room = {}
+		room_list_status = "%d public room%s online." % [room_list.size(),"" if room_list.size() == 1 else "s"]
 	else:
 		room_list = []
-		room_list_status = "Directory unavailable: %s" % str(result.get("error","unknown error"))
+		selected_room = {}
+		room_list_status = "Server unavailable: %s" % str(result.get("error","unknown error"))
 	queue_redraw()
 
 func _join_selected_room() -> void:
@@ -430,36 +473,26 @@ func _join_selected_room() -> void:
 	_join_room_entry(selected_room)
 
 func _join_room_entry(room: Dictionary) -> void:
+	var code: String = str(room.get("code", room.get("id", ""))).strip_edges()
+	if not code.is_empty():
+		_join_relay_code(code, "player")
+		return
 	var address: String = str(room.get("address","")).strip_edges()
 	var port: int = int(room.get("port",room_port))
 	if address.is_empty():
-		net_status = "That room has no public address yet."
+		net_status = "That room has no join code."
 		_notify(net_status)
 		return
 	_client_join_room(address,port,"player")
 
 func _join_by_code() -> void:
-	if room_directory == null or not room_directory.is_configured():
-		net_status = "Configure the directory URL before joining by code."
-		_notify(net_status)
-		return
-	var code: String = _sanitize_room_code(code_input.text)
+	var raw: String = code_input.text.strip_edges() if code_input != null else ""
+	var code: String = _sanitize_room_code(raw)
 	if code.length() < 4:
-		net_status = "Enter the private room code."
+		net_status = "Enter a 6-character room code."
 		_notify(net_status)
 		return
-	room_list_status = "Looking up room code %s..." % code
-	var result: Dictionary = await room_directory.fetch_rooms(code)
-	if not result.get("ok",false):
-		room_list_status = "Code lookup failed: %s" % str(result.get("error","unknown error"))
-		return
-	var rooms: Array = result.get("rooms",[])
-	if rooms.is_empty():
-		room_list_status = "No room found with code %s." % code
-		return
-	var room: Dictionary = rooms[0]
-	room_list_status = "Found %s. Joining..." % str(room.get("name","room"))
-	_join_room_entry(room)
+	_join_relay_code(code, "player")
 
 func _view_size() -> Vector2:
 	return get_viewport().get_visible_rect().size
@@ -497,13 +530,8 @@ func _sync_control_positions() -> void:
 	if screen == "settings":
 		_place_control(username_input,Vector2(600,530),Vector2(360,38))
 	elif host_tab:
-		_place_control(username_input,Vector2(480,204),Vector2(700,38))
-	if host_tab:
-		_place_control(room_name_input,Vector2(480,256),Vector2(700,38))
-		_place_control(public_address_input,Vector2(480,308),Vector2(700,38))
-		_place_control(public_port_input,Vector2(480,360),Vector2(220,38))
-		_place_control(code_input,Vector2(880,360),Vector2(300,38))
-		_place_control(directory_input,Vector2(480,412),Vector2(700,38))
+		_place_control(username_input,Vector2(420,212),Vector2(740,40))
+		_place_control(room_name_input,Vector2(420,270),Vector2(740,40))
 	elif browse_tab:
 		_place_control(code_input,Vector2(838,482),Vector2(330,38))
 	elif direct_tab:
@@ -695,11 +723,14 @@ func _focusable_rects_for_screen() -> Array[Rect2]:
 			items.append(Rect2(838,580,330,40))
 			items.append(_lobby_back_rect())
 		elif lobby_tab == "host":
-			items.append(_lobby_action_rect(0))
-			items.append(_lobby_action_rect(1))
-			items.append(_lobby_action_rect(2))
-			items.append(Rect2(832,548,168,44))
-			items.append(Rect2(1012,548,168,44))
+			items.append(_host_option_rect(0))
+			items.append(_host_option_rect(1))
+			items.append(_host_option_rect(2))
+			if net_host:
+				items.append(Rect2(270,492,350,48))
+				items.append(Rect2(660,492,350,48))
+			else:
+				items.append(Rect2(390,492,500,48))
 			items.append(_lobby_back_rect())
 		elif lobby_tab == "direct":
 			items.append(Rect2(390,442,242,44))
@@ -709,13 +740,16 @@ func _focusable_rects_for_screen() -> Array[Rect2]:
 		else:
 			if not net_active:
 				items.append(Rect2(490,392,300,46))
-			elif _is_room_leader():
-				items.append(_lobby_action_rect(0))
-				items.append(_lobby_action_rect(1))
-				items.append(_lobby_action_rect(2))
-				items.append(Rect2(832,548,348,44))
 			else:
-				items.append(_lobby_action_rect(2))
+				if not host_join_code.is_empty():
+					items.append(_room_copy_code_rect())
+				if _is_room_leader():
+					items.append(_lobby_action_rect(0))
+					items.append(_lobby_action_rect(1))
+					items.append(_lobby_action_rect(2))
+					items.append(Rect2(832,548,348,44))
+				else:
+					items.append(_lobby_action_rect(2))
 			items.append(_lobby_back_rect())
 	return items
 
@@ -1061,11 +1095,11 @@ func _update_overlay_visibility() -> void:
 		address_input.visible = direct_tab
 		port_input.visible = direct_tab
 		room_name_input.visible = host_tab
-		public_address_input.visible = host_tab
-		public_port_input.visible = host_tab
-		code_input.visible = host_tab or browse_tab
-		code_input.placeholder_text = "PRIVATE ROOM CODE" if host_tab else "JOIN BY ROOM CODE"
-		directory_input.visible = host_tab
+		public_address_input.visible = false
+		public_port_input.visible = false
+		code_input.visible = browse_tab
+		code_input.placeholder_text = "ROOM CODE (E.G. K7M-4P2)"
+		directory_input.visible = false
 	if last_control_screen != screen+"|"+lobby_tab:
 		last_control_screen = screen+"|"+lobby_tab
 		_sync_control_positions()
@@ -1176,21 +1210,28 @@ func _host_create_room() -> void:
 	var room_name: String = room_name_input.text.strip_edges() if room_name_input != null else "Ranger Operation"
 	if room_name.length() < 2: room_name = "Ranger Operation"
 	host_room_name = room_name
-	host_public_address = public_address_input.text.strip_edges() if public_address_input != null else ""
-	host_public_port = int(public_port_input.text) if public_port_input != null and public_port_input.text.is_valid_int() else room_port
-	host_public_port = clampi(host_public_port,1,65535)
-	host_join_code = _sanitize_room_code(code_input.text) if code_input != null else ""
-	host_private = not host_join_code.is_empty()
-	if host_private and host_join_code.length() < 4: host_join_code = _random_join_code()
-	if not host_private: host_join_code = ""
 	_leave_network(false)
-	var peer := ENetMultiplayerPeer.new()
-	var result: Error = peer.create_server(room_port, 7)
+	var peer := RelayMultiplayerPeer.new()
+	var ws_url: String = _relay_ws_url()
+	network_player_name = _callsign()
+	var result: Error = peer.create_room(ws_url, {
+		"name": host_room_name,
+		"host_name": network_player_name,
+		"mode": match_mode,
+		"mission": selected_level,
+		"is_private": host_private,
+		"max_players": 8,
+		"max_peers": 12
+	})
 	if result != OK:
-		net_status = "Could not open UDP port %d (%s)." % [room_port, error_string(result)]
+		net_status = "Could not connect to online server (%s)." % error_string(result)
 		_notify(net_status)
 		screen = "lobby"
 		return
+	relay_peer = peer
+	peer.relay_room_created.connect(_on_relay_room_created)
+	peer.relay_error.connect(_on_relay_error)
+	peer.relay_closed.connect(_on_relay_closed)
 	multiplayer.multiplayer_peer = peer
 	net_host = true
 	net_active = true
@@ -1198,20 +1239,92 @@ func _host_create_room() -> void:
 	match_running = false
 	reconnect_enabled = false
 	room_leader_id = 1
-	network_player_name = _callsign()
-	room_players = {str(multiplayer.get_unique_id()):network_player_name}
-	room_roles = {str(multiplayer.get_unique_id()):"player"}
+	host_join_code = ""
+	host_room_id = ""
+	host_room_token = ""
+	room_players = {"1": network_player_name}
+	room_roles = {"1": "player"}
 	remote_players.clear()
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	screen = "connecting"
+	connect_timeout = 10.0
+	net_status = "Creating online room..."
+
+func _join_relay_code(raw_code: String, role: String = "player", is_reconnect: bool = false) -> void:
+	var clean_code: String = _sanitize_room_code(raw_code)
+	if clean_code.length() < 4:
+		net_status = "Enter a valid 6-character room code."
+		_notify(net_status)
+		return
+	var formatted: String = clean_code if clean_code.length() != 6 else "%s-%s" % [clean_code.substr(0, 3), clean_code.substr(3, 3)]
+	var previous_attempts: int = reconnect_attempts
+	_leave_network(false)
+	var peer := RelayMultiplayerPeer.new()
+	var ws_url: String = _relay_ws_url()
+	var result: Error = peer.join_room(ws_url, clean_code)
+	if result != OK:
+		net_status = "Could not connect to online server (%s)." % error_string(result)
+		_notify(net_status)
+		screen = "lobby"
+		return
+	relay_peer = peer
+	peer.relay_room_joined.connect(_on_relay_room_joined)
+	peer.relay_error.connect(_on_relay_error)
+	peer.relay_closed.connect(_on_relay_closed)
+	multiplayer.multiplayer_peer = peer
+	net_host = false
+	net_active = true
+	net_role = role
+	match_running = false
+	host_join_code = formatted
+	host_room_id = formatted
+	last_join_address = clean_code
+	last_join_port = 443
+	last_join_role = role
+	reconnect_enabled = false
+	reconnect_attempts = previous_attempts if is_reconnect else 0
+	network_player_name = _callsign()
+	net_status = "Joining room %s..." % formatted
+	multiplayer.connected_to_server.connect(_on_connected_to_server)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
+	screen = "connecting"
+	reconnect_timer = 0.0
+	connect_timeout = 10.0
+
+func _on_relay_room_created(code: String) -> void:
+	host_join_code = code
+	host_room_id = code
+	connect_timeout = 0.0
 	screen = "lobby"
 	lobby_tab = "room"
-	net_status = "Room open on UDP %d." % room_port
-	if not host_public_address.is_empty() and room_directory != null and room_directory.is_configured():
-		_register_host_room()
-	else:
-		net_status = "Room open on UDP %d. LAN/direct only; add a playit.gg address to list it online." % room_port
-	_broadcast_room_roster()
+	net_status = "Room ready! Share code %s" % code
+	_notify("Room created: %s" % code)
+	_sync_relay_room_meta()
+
+func _on_relay_room_joined(code: String, _peer_id: int) -> void:
+	host_join_code = code
+	host_room_id = code
+	connect_timeout = 0.0
+	net_status = "Connected to room %s." % code
+
+func _on_relay_error(message: String) -> void:
+	reconnect_enabled = false
+	_leave_network(false)
+	screen = "lobby"
+	net_status = message
+	room_list_status = message
+	_notify(message)
+
+func _on_relay_closed(reason: String) -> void:
+	reconnect_enabled = false
+	_leave_network(false)
+	screen = "lobby"
+	lobby_tab = "browse"
+	net_status = reason
+	_notify(reason)
+	_refresh_room_list()
 
 func _register_host_room() -> void:
 	if not net_host or room_directory == null or not room_directory.is_configured(): return
@@ -1238,7 +1351,10 @@ func _register_host_room() -> void:
 		_notify(net_status)
 
 func _send_host_heartbeat() -> void:
-	if not net_host or host_room_id.is_empty() or heartbeat_in_flight or room_directory == null: return
+	if relay_peer != null:
+		_sync_relay_room_meta()
+		return
+	if not net_host or host_room_id.is_empty() or host_room_token.is_empty() or heartbeat_in_flight or room_directory == null: return
 	heartbeat_in_flight = true
 	var result: Dictionary = await room_directory.heartbeat(host_room_id,host_room_token,{
 		"players":_active_player_count(),
@@ -1252,7 +1368,7 @@ func _send_host_heartbeat() -> void:
 		net_status = "Directory listing expired. Restart the room to relist."
 
 func _remove_host_room() -> void:
-	if host_room_id.is_empty() or room_directory == null: return
+	if host_room_id.is_empty() or host_room_token.is_empty() or room_directory == null: return
 	var room_id: String = host_room_id
 	var token: String = host_room_token
 	host_room_id = ""
@@ -1266,16 +1382,25 @@ func _client_join_room(address_override: String = "", port_override: int = -1, r
 	if port <= 0 and port_input != null and port_input.text.is_valid_int(): port = int(port_input.text)
 	if port <= 0: port = room_port
 	if address.is_empty():
-		net_status = "Enter the host's public, playit.gg, or LAN address first."
+		net_status = "Enter a 6-character room code or a LAN IP address."
 		_notify(net_status)
+		return
+	if _is_probable_room_code(address):
+		_join_relay_code(address, role)
 		return
 	_connect_to(address,port,role,false)
 
 func _close_multiplayer_peer() -> void:
+	if relay_peer != null:
+		if relay_peer.relay_room_created.is_connected(_on_relay_room_created): relay_peer.relay_room_created.disconnect(_on_relay_room_created)
+		if relay_peer.relay_room_joined.is_connected(_on_relay_room_joined): relay_peer.relay_room_joined.disconnect(_on_relay_room_joined)
+		if relay_peer.relay_error.is_connected(_on_relay_error): relay_peer.relay_error.disconnect(_on_relay_error)
+		if relay_peer.relay_closed.is_connected(_on_relay_closed): relay_peer.relay_closed.disconnect(_on_relay_closed)
 	if multiplayer.has_multiplayer_peer():
-		if multiplayer.multiplayer_peer is ENetMultiplayerPeer or multiplayer.multiplayer_peer is WebSocketMultiplayerPeer:
+		if multiplayer.multiplayer_peer is ENetMultiplayerPeer or multiplayer.multiplayer_peer is WebSocketMultiplayerPeer or multiplayer.multiplayer_peer is RelayMultiplayerPeer:
 			multiplayer.multiplayer_peer.close()
 		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	relay_peer = null
 
 func _connect_to(address: String, port: int, role: String, is_reconnect: bool) -> void:
 	var previous_attempts: int = reconnect_attempts
@@ -1344,6 +1469,9 @@ func _attempt_reconnect() -> void:
 		_leave_network(false)
 		screen = "lobby"
 		return
+	if _is_probable_room_code(last_join_address):
+		_join_relay_code(last_join_address,last_join_role,true)
+		return
 	_connect_to(last_join_address,last_join_port,last_join_role,true)
 
 func _sanitize_callsign(value: String) -> String:
@@ -1394,6 +1522,7 @@ func _leave_network(show_menu: bool = true) -> void:
 	connect_timeout = 0.0
 	host_room_id = ""
 	host_room_token = ""
+	host_join_code = ""
 	heartbeat_in_flight = false
 	remote_players.clear()
 	room_players.clear()
@@ -1432,10 +1561,12 @@ func _on_connected_to_server() -> void:
 	if screen == "lobby": lobby_tab = "room"
 
 func _on_connection_failed() -> void:
-	_handle_connection_lost("Connection failed. Check the address and UDP port.")
+	var msg: String = "Could not join room. Check the room code." if relay_peer != null else "Connection failed. Check the address and UDP port."
+	_handle_connection_lost(msg)
 
 func _on_server_disconnected() -> void:
-	_handle_connection_lost("The host disconnected.")
+	var msg: String = "Host closed the room." if relay_peer != null else "The host disconnected."
+	_handle_connection_lost(msg)
 
 func _new_remote_player(id: int) -> Dictionary:
 	return {"pos":Vector2(150.0 + (id % 5) * 38.0,535.0), "vel":Vector2.ZERO, "health":100.0, "fuel":100.0, "grounded":false, "facing":1.0, "invuln":0.0, "name":"Ranger", "ammo":[12,30,6,5,60], "reserve":[0,90,24,20,180], "weapon":0, "input":{}, "fire_timer":0.0, "reload_timer":0.0, "muzzle":0.0, "dead":false}
@@ -1517,6 +1648,7 @@ func _make_callsign_unique(candidate: String, ignore_key: String) -> String:
 
 func _broadcast_room_roster() -> void:
 	if not net_host: return
+	_sync_relay_room_meta()
 	_rpc_room_roster.rpc(room_players.duplicate(true),room_roles.duplicate(true),net_status,match_mode,selected_level,host_room_name,room_leader_id)
 
 @rpc("authority", "call_remote", "reliable")
@@ -2453,6 +2585,12 @@ func _lobby_back_rect() -> Rect2:
 func _lobby_action_rect(col: int) -> Rect2:
 	return Rect2(100.0 + float(col) * 366.0, 492.0, 348.0, 44.0)
 
+func _host_option_rect(col: int) -> Rect2:
+	return Rect2(100.0 + float(col) * 366.0, 342.0, 348.0, 44.0)
+
+func _room_copy_code_rect() -> Rect2:
+	return Rect2(832.0, 290.0, 348.0, 36.0)
+
 func _handle_click(point: Vector2) -> void:
 	if screen == "settings":
 		var slider_categories: Array[String] = ["music", "shooting", "explosions", "environment"]
@@ -2511,24 +2649,29 @@ func _handle_click(point: Vector2) -> void:
 						room_list_status = "Selected %s." % str(selected_room.get("name","room"))
 						return
 		elif lobby_tab == "host":
-			if _lobby_action_rect(0).has_point(point):
+			if _host_option_rect(0).has_point(point):
+				if not net_active or net_host:
+					host_private = not host_private
+					net_status = "Private room: join by code only." if host_private else "Public room: listed in BROWSE ROOMS."
+					_sync_relay_room_meta()
+			elif _host_option_rect(1).has_point(point):
 				if not net_active or net_host:
 					match_mode = "battle_royale" if match_mode == "campaign" else "campaign"
-					net_status = "Private Battle Royale selected." if match_mode == "battle_royale" else "Campaign co-op selected."
+					net_status = "Battle Royale selected." if match_mode == "battle_royale" else "Campaign co-op selected."
 					_broadcast_room_roster()
 					_send_host_heartbeat()
-			elif _lobby_action_rect(1).has_point(point):
+			elif _host_option_rect(2).has_point(point):
 				if (not net_active or net_host) and match_mode == "campaign":
 					selected_level = posmod(selected_level + 1, LEVELS.size())
 					net_status = "Co-op mission set to %s." % LEVELS[selected_level].name
 					_broadcast_room_roster()
 					_send_host_heartbeat()
-			elif _lobby_action_rect(2).has_point(point):
-				if not net_host: _host_create_room()
-			elif Rect2(832,548,168,44).has_point(point):
-				if net_host: _host_start_match()
-			elif Rect2(1012,548,168,44).has_point(point):
-				if net_host: _leave_network()
+			elif not net_host and Rect2(390,492,500,48).has_point(point):
+				_host_create_room()
+			elif net_host and Rect2(270,492,350,48).has_point(point):
+				lobby_tab = "room"
+			elif net_host and Rect2(660,492,350,48).has_point(point):
+				_leave_network()
 		elif lobby_tab == "direct":
 			if Rect2(390,442,242,44).has_point(point):
 				_client_join_room("",-1,"player")
@@ -2541,6 +2684,9 @@ func _handle_click(point: Vector2) -> void:
 				if Rect2(490,392,300,46).has_point(point):
 					lobby_tab = "browse"
 					_refresh_room_list()
+			elif not host_join_code.is_empty() and _room_copy_code_rect().has_point(point):
+				DisplayServer.clipboard_set(host_join_code)
+				_notify("Room code copied: %s" % host_join_code)
 			elif _is_room_leader():
 				if _lobby_action_rect(0).has_point(point):
 					var next_mode: String = "battle_royale" if match_mode == "campaign" else "campaign"
@@ -3788,7 +3934,7 @@ func _draw_menu() -> void:
 	draw_line(Vector2(panel.position.x+28,536),Vector2(panel.end.x-28,536),Color("33443f"),1.0)
 	draw_string(ui_font,Vector2(686,568),"CALLSIGN  |  %s" % _callsign(),HORIZONTAL_ALIGNMENT_LEFT,494,14,Color("d7e2d8"))
 	draw_string(ui_font,Vector2(686,596),"RANK  |  %s     STARS  |  %02d" % [("VETERAN" if unlocked_level >= 6 else "FIELD RANGER"),cleared_stars],HORIZONTAL_ALIGNMENT_LEFT,494,13,Color("a8bbb0"))
-	draw_string(ui_font,Vector2(72,686),"BUILD 2.0.5  |  SOLO CAMPAIGN  |  ONLINE CO-OP  |  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("9bada2"))
+	draw_string(ui_font,Vector2(72,686),"BUILD 2.0.6  |  SOLO CAMPAIGN  |  ONLINE CO-OP  |  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("9bada2"))
 	draw_string(ui_font,Vector2(908,686),"F11  FULLSCREEN",HORIZONTAL_ALIGNMENT_RIGHT,300,12,Color("7f9389"))
 
 func _draw_title_background() -> void:
@@ -3885,7 +4031,7 @@ func _room_card_rect(index: int) -> Rect2:
 func _draw_lobby() -> void:
 	_draw_title_background()
 	draw_string(ui_font,Vector2(0,66),"ONLINE OPERATIONS",HORIZONTAL_ALIGNMENT_CENTER,W,30,Color("f4dbab"))
-	draw_string(ui_font,Vector2(0,94),"ROOM DIRECTORY  |  CLOUDFLARE WSS / LAN UDP  |  UP TO 8 PLAYERS",HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("bdc8be"))
+	draw_string(ui_font,Vector2(0,94),"ONLINE RELAY  |  JOIN BY ROOM CODE OR PUBLIC LIST  |  UP TO 8 PLAYERS",HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("bdc8be"))
 	_button(_lobby_back_rect(),"MAIN MENU",false)
 	var tab_names: Array = ["BROWSE ROOMS","HOST ROOM","DIRECT JOIN","ROOM"]
 	for i in 4:
@@ -3908,19 +4054,17 @@ func _draw_browse_tab() -> void:
 	draw_string(ui_font,Vector2(838,226),"ROOM DETAILS",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f0e0be"))
 	draw_line(Vector2(838,236),Vector2(1168,236),Color("2f3f3b"),1.0)
 	if room_list.is_empty():
-		draw_string(ui_font,Vector2(112,296),"No public rooms loaded.",HORIZONTAL_ALIGNMENT_LEFT,660,16,Color("aebbb1"))
-		if room_directory != null and room_directory.is_configured():
-			draw_string(ui_font,Vector2(112,324),"The directory is empty. Create a room from HOST ROOM,",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
-			draw_string(ui_font,Vector2(112,346),"or press REFRESH DIRECTORY.",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
-		else:
-			draw_string(ui_font,Vector2(112,324),"Set the Cloudflare Worker URL in HOST ROOM,",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
-			draw_string(ui_font,Vector2(112,346),"then press REFRESH DIRECTORY.",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
+		draw_string(ui_font,Vector2(112,296),"No public rooms online right now.",HORIZONTAL_ALIGNMENT_LEFT,660,16,Color("aebbb1"))
+		draw_string(ui_font,Vector2(112,324),"Go to HOST ROOM to create a room and get a 6-character code,",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
+		draw_string(ui_font,Vector2(112,346),"or enter a friend's room code on the right to join.",HORIZONTAL_ALIGNMENT_LEFT,660,13,Color("87968c"))
 	for i in mini(room_list.size(),5):
 		_draw_room_card(i,room_list[i])
 	if selected_room.is_empty():
 		draw_string(ui_font,Vector2(838,272),"Select a room to inspect it.",HORIZONTAL_ALIGNMENT_LEFT,330,14,Color("aebbb1"))
-		draw_string(ui_font,Vector2(838,300),"The directory lists rooms whose hosts",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
-		draw_string(ui_font,Vector2(838,320),"configured a playit.gg or public address.",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
+		draw_string(ui_font,Vector2(838,300),"Public rooms appear here automatically",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
+		draw_string(ui_font,Vector2(838,320),"when players host a match online.",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("87968c"))
+		draw_string(ui_font,Vector2(838,354),"Have a private code? Type it below",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("a4b6ab"))
+		draw_string(ui_font,Vector2(838,374),"and press JOIN BY CODE.",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("a4b6ab"))
 	else:
 		draw_string(ui_font,Vector2(838,266),str(selected_room.get("name","Ranger Operation")).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,330,16,Color("f5dfb0"))
 		draw_string(ui_font,Vector2(838,294),"HOST  %s" % str(selected_room.get("host_name","Ranger")),HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
@@ -3929,13 +4073,13 @@ func _draw_browse_tab() -> void:
 		var mission_index: int = clampi(int(selected_room.get("mission",0)),0,LEVELS.size()-1)
 		draw_string(ui_font,Vector2(838,342),"MISSION  %s" % LEVELS[mission_index].name.to_upper(),HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
 		draw_string(ui_font,Vector2(838,366),"PLAYERS  %d / %d" % [int(selected_room.get("players",1)),int(selected_room.get("max_players",8))],HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
-		var room_addr: String = str(selected_room.get("address",""))
-		var addr_display: String = room_addr if (room_addr.begins_with("ws://") or room_addr.begins_with("wss://")) else "%s:%d" % [room_addr,int(selected_room.get("port",24567))]
-		draw_string(ui_font,Vector2(838,390),"ADDRESS  %s" % addr_display,HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
-		if bool(selected_room.get("is_private",false)): draw_string(ui_font,Vector2(838,414),"PRIVATE ROOM  |  CODE REQUIRED",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("ffcf9c"))
+		var room_code: String = str(selected_room.get("code", selected_room.get("id", "")))
+		draw_string(ui_font,Vector2(838,390),"CODE  %s" % room_code,HORIZONTAL_ALIGNMENT_LEFT,330,14,Color("f0c369"))
+		var room_state: String = str(selected_room.get("state", "WAITING")).to_upper()
+		draw_string(ui_font,Vector2(838,414),"STATUS  %s" % ("IN PROGRESS" if room_state == "PLAYING" else "WAITING IN LOBBY"),HORIZONTAL_ALIGNMENT_LEFT,330,12,Color("ffcf9c" if room_state == "PLAYING" else "91b58e"))
 	_button(Rect2(838,430,330,40),"JOIN SELECTED ROOM",not selected_room.is_empty())
 	_button(Rect2(838,530,330,40),"JOIN BY CODE",true)
-	_button(Rect2(838,580,330,40),"REFRESH DIRECTORY",false)
+	_button(Rect2(838,580,330,40),"REFRESH ROOMS",false)
 	draw_string(ui_font,Vector2(112,612),room_list_status,HORIZONTAL_ALIGNMENT_LEFT,670,12,Color("9fae9f"))
 
 func _draw_room_card(index: int, room: Dictionary) -> void:
@@ -3947,37 +4091,39 @@ func _draw_room_card(index: int, room: Dictionary) -> void:
 	draw_string(ui_font,Vector2(rect.position.x+16,rect.position.y+24),str(room.get("name","Ranger Operation")).to_upper(),HORIZONTAL_ALIGNMENT_LEFT,450,15,Color("f3e3c1"))
 	var mode_text: String = "BATTLE ROYALE" if str(room.get("mode","campaign")) == "battle_royale" else "CAMPAIGN"
 	var mission_index: int = clampi(int(room.get("mission",0)),0,LEVELS.size()-1)
-	draw_string(ui_font,Vector2(rect.position.x+16,rect.position.y+45),"%s  |  %s  |  %s" % [mode_text,LEVELS[mission_index].name.to_upper(),str(room.get("host_name","Ranger"))],HORIZONTAL_ALIGNMENT_LEFT,490,12,Color("aebbb1"))
-	draw_string(ui_font,Vector2(rect.position.x+520,rect.position.y+24),"%d / %d" % [int(room.get("players",1)),int(room.get("max_players",8))],HORIZONTAL_ALIGNMENT_RIGHT,138,15,Color("e0a64f"))
-	draw_string(ui_font,Vector2(rect.position.x+520,rect.position.y+45),"PRIVATE" if bool(room.get("is_private",false)) else "PUBLIC",HORIZONTAL_ALIGNMENT_RIGHT,138,12,Color("ffcf9c" if bool(room.get("is_private",false)) else "91b58e"))
+	draw_string(ui_font,Vector2(rect.position.x+16,rect.position.y+45),"%s  |  %s  |  %s" % [mode_text,LEVELS[mission_index].name.to_upper(),str(room.get("host_name","Ranger"))],HORIZONTAL_ALIGNMENT_LEFT,470,12,Color("aebbb1"))
+	draw_string(ui_font,Vector2(rect.position.x+498,rect.position.y+24),"%d / %d" % [int(room.get("players",1)),int(room.get("max_players",8))],HORIZONTAL_ALIGNMENT_RIGHT,160,15,Color("e0a64f"))
+	var room_code: String = str(room.get("code", ""))
+	var state_text: String = "PLAYING" if str(room.get("state", "WAITING")).to_upper() == "PLAYING" else "WAITING"
+	draw_string(ui_font,Vector2(rect.position.x+498,rect.position.y+45),"%s  |  %s" % [room_code, state_text],HORIZONTAL_ALIGNMENT_RIGHT,160,12,Color("ffcf9c" if state_text == "PLAYING" else "91b58e"))
 
 func _draw_host_tab() -> void:
 	_draw_panel_rect(Rect2(70,176,1140,476))
-	draw_string(ui_font,Vector2(100,228),"CALLSIGN",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
-	draw_string(ui_font,Vector2(100,280),"ROOM NAME",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
-	draw_string(ui_font,Vector2(100,332),"PLAYIT.GG PUBLIC ADDRESS",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
-	draw_string(ui_font,Vector2(100,384),"PUBLIC PORT",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
-	draw_string(ui_font,Vector2(720,384),"PRIVATE CODE",HORIZONTAL_ALIGNMENT_LEFT,150,14,Color("c8d4ca"))
-	draw_string(ui_font,Vector2(100,436),"DIRECTORY URL (WORKER)",HORIZONTAL_ALIGNMENT_LEFT,360,14,Color("c8d4ca"))
-	draw_string(ui_font,Vector2(100,472),"Leave the public address blank for LAN / direct-only hosting.",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("8ea095"))
-	_button(_lobby_action_rect(0),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
+	draw_string(ui_font,Vector2(100,238),"CALLSIGN",HORIZONTAL_ALIGNMENT_LEFT,300,15,Color("d8e1d6"))
+	draw_string(ui_font,Vector2(100,296),"ROOM NAME",HORIZONTAL_ALIGNMENT_LEFT,300,15,Color("d8e1d6"))
+	_button(_host_option_rect(0),"VISIBILITY: %s" % ("PRIVATE" if host_private else "PUBLIC"),host_private)
+	_button(_host_option_rect(1),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
 	var mission_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d  |  %s" % [selected_level+1,LEVELS[selected_level].name]
-	_button(_lobby_action_rect(1),mission_label,false)
-	_button(_lobby_action_rect(2),"ROOM OPEN" if net_host else "CREATE ROOM",not net_host)
-	_button(Rect2(832,548,168,44),"START MATCH",net_host)
-	_button(Rect2(1012,548,168,44),"CLOSE ROOM",false)
-	draw_string(ui_font,Vector2(100,564),"1. Open a playit.gg UDP tunnel to local port %d." % room_port,HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("aebbb1"))
-	draw_string(ui_font,Vector2(100,586),"2. Paste its public address and port above, then CREATE ROOM.",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("aebbb1"))
-	draw_string(ui_font,Vector2(100,608),"3. Share the room from BROWSE, or send the private code.",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("aebbb1"))
-	if not directory_url.is_empty():
-		draw_string(ui_font,Vector2(100,632),"Directory: %s" % directory_url,HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("91b58e"))
+	_button(_host_option_rect(2),mission_label,false)
+	var info_box := Rect2(100,406,1080,64)
+	draw_rect(info_box,Color("142024"),true)
+	draw_rect(info_box,Color("344540"),false,1.0)
+	draw_string(ui_font,Vector2(120,432),"CREATE ONLINE ROOM generates a 6-character room code automatically (e.g. K7M-4P2).",HORIZONTAL_ALIGNMENT_LEFT,1040,13,Color("d8e1d6"))
+	draw_string(ui_font,Vector2(120,454),"No IP address or port forwarding needed. Public rooms also appear in BROWSE ROOMS.",HORIZONTAL_ALIGNMENT_LEFT,1040,12,Color("92a69c"))
+	if net_host:
+		_button(Rect2(270,492,350,48),"OPEN ROOM  (%s)" % (host_join_code if not host_join_code.is_empty() else "LIVE"),true)
+		_button(Rect2(660,492,350,48),"CLOSE ROOM",false)
+	else:
+		_button(Rect2(390,492,500,48),"CREATE ONLINE ROOM",true)
+	draw_string(ui_font,Vector2(0,584),"Share your room code with friends so they can join from BROWSE ROOMS or DIRECT JOIN.",HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("aebbb1"))
+	draw_string(ui_font,Vector2(0,612),"Relay Server: %s" % _relay_ws_url(),HORIZONTAL_ALIGNMENT_CENTER,W,12,Color("8ea896"))
 
 func _draw_direct_tab() -> void:
 	_draw_panel_rect(Rect2(70,176,1140,476))
-	draw_string(ui_font,Vector2(0,228),"DIRECT CONNECTION",HORIZONTAL_ALIGNMENT_CENTER,W,22,Color("f4dbab"))
-	draw_string(ui_font,Vector2(390,266),"HOST ADDRESS",HORIZONTAL_ALIGNMENT_LEFT,500,13,Color("c8d4ca"))
-	draw_string(ui_font,Vector2(390,338),"UDP PORT",HORIZONTAL_ALIGNMENT_LEFT,220,13,Color("c8d4ca"))
-	draw_string(ui_font,Vector2(0,416),"Use a LAN IP, public IP, or playit.gg address. The host must open UDP port %d." % room_port,HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("aebbb1"))
+	draw_string(ui_font,Vector2(0,228),"JOIN BY CODE OR LAN",HORIZONTAL_ALIGNMENT_CENTER,W,22,Color("f4dbab"))
+	draw_string(ui_font,Vector2(390,266),"ROOM CODE OR LAN IP",HORIZONTAL_ALIGNMENT_LEFT,500,13,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(390,338),"LAN UDP PORT (IGNORE FOR ROOM CODE)",HORIZONTAL_ALIGNMENT_LEFT,420,13,Color("c8d4ca"))
+	draw_string(ui_font,Vector2(0,416),"Enter a 6-character online room code (e.g. K7M-4P2), or a LAN host IP for local Wi-Fi.",HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("aebbb1"))
 	_button(Rect2(390,442,242,44),"JOIN AS PLAYER",true)
 	_button(Rect2(648,442,242,44),"JOIN AS SPECTATOR",false)
 	_button(Rect2(390,502,500,44),"BACK TO MENU",false)
@@ -3987,19 +4133,28 @@ func _draw_room_tab() -> void:
 	_draw_panel_rect(Rect2(70,176,1140,476))
 	if not net_active:
 		draw_string(ui_font,Vector2(0,310),"NOT CONNECTED",HORIZONTAL_ALIGNMENT_CENTER,W,26,Color("f4dbab"))
-		draw_string(ui_font,Vector2(0,346),"Create a room or join one from BROWSE / DIRECT.",HORIZONTAL_ALIGNMENT_CENTER,W,15,Color("aebbb1"))
+		draw_string(ui_font,Vector2(0,346),"Create a room from HOST ROOM or join one from BROWSE ROOMS.",HORIZONTAL_ALIGNMENT_CENTER,W,15,Color("aebbb1"))
 		_button(Rect2(490,392,300,46),"BROWSE ROOMS",true)
 		return
-	draw_string(ui_font,Vector2(100,224),host_room_name.to_upper() if not host_room_name.is_empty() else "RANGER OPERATION",HORIZONTAL_ALIGNMENT_LEFT,760,24,Color("f4dbab"))
-	draw_string(ui_font,Vector2(100,252),"%s  |  %s" % ["BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP",net_status],HORIZONTAL_ALIGNMENT_LEFT,960,13,Color("aebbb1"))
-	if not host_public_address.is_empty():
+	draw_string(ui_font,Vector2(100,224),host_room_name.to_upper() if not host_room_name.is_empty() else "RANGER OPERATION",HORIZONTAL_ALIGNMENT_LEFT,700,24,Color("f4dbab"))
+	draw_string(ui_font,Vector2(100,254),"%s  |  %s" % ["BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP",net_status],HORIZONTAL_ALIGNMENT_LEFT,710,13,Color("aebbb1"))
+	if relay_peer != null:
+		var vis_label: String = "PRIVATE ROOM" if host_private else "PUBLIC ROOM"
+		draw_string(ui_font,Vector2(100,282),"ONLINE RELAY  |  %s" % vis_label,HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("91b58e"))
+	elif not host_public_address.is_empty():
 		var pub_display: String = host_public_address if (host_public_address.begins_with("ws://") or host_public_address.begins_with("wss://")) else "%s:%d" % [host_public_address,host_public_port]
-		draw_string(ui_font,Vector2(100,276),"SERVER  %s" % pub_display,HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("91b58e"))
+		draw_string(ui_font,Vector2(100,282),"SERVER  %s" % pub_display,HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("91b58e"))
 	else:
-		draw_string(ui_font,Vector2(100,276),"LAN / DIRECT  |  UDP %d" % room_port,HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("91b58e"))
-	if not host_room_id.is_empty(): draw_string(ui_font,Vector2(100,298),"DIRECTORY ID  %s" % host_room_id,HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("87968c"))
-	draw_string(ui_font,Vector2(100,332),"CONNECTED OPERATORS",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f0e0be"))
-	draw_line(Vector2(100,342),Vector2(1180,342),Color("2f3f3b"),1.0)
+		draw_string(ui_font,Vector2(100,282),"LAN / DIRECT  |  UDP %d" % room_port,HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("91b58e"))
+	if not host_join_code.is_empty():
+		var code_box := Rect2(832,198,348,84)
+		draw_rect(code_box,Color("142024"),true)
+		draw_rect(code_box,Color("e0a64f"),false,2.0)
+		draw_string(ui_font,Vector2(code_box.position.x,code_box.position.y+22),"ROOM CODE  (SHARE WITH FRIENDS)",HORIZONTAL_ALIGNMENT_CENTER,code_box.size.x,11,Color("aebbb1"))
+		draw_string(ui_font,Vector2(code_box.position.x,code_box.position.y+66),host_join_code,HORIZONTAL_ALIGNMENT_CENTER,code_box.size.x,34,Color("f7d47c"))
+		_button(_room_copy_code_rect(),"COPY ROOM CODE",false)
+	draw_string(ui_font,Vector2(100,338),"CONNECTED OPERATORS",HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f0e0be"))
+	draw_line(Vector2(100,348),Vector2(1180,348),Color("2f3f3b"),1.0)
 	var player_index: int = 0
 	for peer_key in room_players.keys():
 		var operator_name: String = str(room_players[peer_key])
@@ -4008,9 +4163,9 @@ func _draw_room_tab() -> void:
 		var role_marker: String = "  |  SPECTATOR" if role == "spectator" else ("  |  JOINING" if role == "pending" else "")
 		var column: int = player_index / 4
 		var row: int = player_index % 4
-		draw_string(ui_font,Vector2(100+column*540,368+row*26),"-  %s%s%s" % [operator_name,host_marker,role_marker],HORIZONTAL_ALIGNMENT_LEFT,510,14,Color("c9d5cc"))
+		draw_string(ui_font,Vector2(100+column*540,374+row*26),"-  %s%s%s" % [operator_name,host_marker,role_marker],HORIZONTAL_ALIGNMENT_LEFT,510,14,Color("c9d5cc"))
 		player_index += 1
-	draw_string(ui_font,Vector2(100,474),"%d player%s  |  %d spectator%s" % [_active_player_count(),"" if _active_player_count() == 1 else "s",room_players.size()-_active_player_count(),"" if room_players.size()-_active_player_count() == 1 else "s"],HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("8ea095"))
+	draw_string(ui_font,Vector2(100,478),"%d player%s  |  %d spectator%s" % [_active_player_count(),"" if _active_player_count() == 1 else "s",room_players.size()-_active_player_count(),"" if room_players.size()-_active_player_count() == 1 else "s"],HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("8ea095"))
 	if _is_room_leader():
 		_button(_lobby_action_rect(0),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
 		var mission_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d  |  %s" % [selected_level+1,LEVELS[selected_level].name]
@@ -4018,7 +4173,7 @@ func _draw_room_tab() -> void:
 		_button(_lobby_action_rect(2),"START / RESTART MATCH",true)
 		_button(Rect2(832,548,348,44),"LEAVE ROOM",false)
 	else:
-		draw_string(ui_font,Vector2(100,520),"WAITING FOR THE ROOM LEADER TO START THE MATCH",HORIZONTAL_ALIGNMENT_LEFT,680,15,Color("ffcf9c"))
+		draw_string(ui_font,Vector2(100,520),"WAITING FOR THE HOST TO START THE MATCH",HORIZONTAL_ALIGNMENT_LEFT,680,15,Color("ffcf9c"))
 		_button(_lobby_action_rect(2),"LEAVE ROOM",false)
 
 func _draw_connecting() -> void:
