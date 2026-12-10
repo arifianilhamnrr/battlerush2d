@@ -119,9 +119,12 @@ jobs:
           godot --headless --path . --export-release "Linux" builds/linux/BattleRush2D.x86_64
           godot --headless --path . --export-release "macOS" builds/macos/BattleRush2D.zip
 
-          # Verify Android APK release signature (v1/v2/v3)
+          # Verify Android APK release signature (v1/v2/v3) and INTERNET permission
           APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)
+          AAPT2=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 | sort -V | tail -n 1)
           "${APKSIGNER}" verify --verbose --print-certs builds/android/BattleRush2D.apk
+          "${AAPT2}" dump permissions builds/android/BattleRush2D.apk | tee /tmp/apk_perms.txt
+          grep -q "android.permission.INTERNET" /tmp/apk_perms.txt
 
           cp builds/android/BattleRush2D.apk "release_assets/BattleRush2D-${TAG}-android.apk"
           cp builds/windows/BattleRush2D.exe "release_assets/BattleRush2D-${TAG}-windows.exe"
