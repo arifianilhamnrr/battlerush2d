@@ -287,7 +287,7 @@ func _load_online_config() -> void:
 	directory_url = ""
 	if config.load("user://online_config.cfg") == OK:
 		directory_url = str(config.get_value("directory","url","")).strip_edges()
-	if directory_url.is_empty():
+	if directory_url.is_empty() or directory_url.contains("43.134.27.173"):
 		var bundled := ConfigFile.new()
 		if bundled.load("res://online/online_config.cfg") == OK:
 			directory_url = str(bundled.get_value("directory","url","")).strip_edges()
@@ -1052,7 +1052,8 @@ func _connect_to(address: String, port: int, role: String, is_reconnect: bool) -
 		use_ws = true
 	if use_ws:
 		var ws_peer := WebSocketMultiplayerPeer.new()
-		result = ws_peer.create_client(address)
+		var tls: TLSOptions = TLSOptions.client() if address.begins_with("wss://") else null
+		result = ws_peer.create_client(address, tls)
 		peer = ws_peer
 	else:
 		var enet_peer := ENetMultiplayerPeer.new()
