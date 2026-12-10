@@ -144,6 +144,9 @@ var address_input: LineEdit
 var net_status := "Create a room or join a host by IP address."
 var net_host := false
 var net_active := false
+var dedicated_server := false
+var room_leader_id := 1
+var dedicated_reregister_timer := 0.0
 var room_port := 24567
 var remote_players: Dictionary = {}
 var room_players: Dictionary = {}
@@ -201,7 +204,7 @@ func _ready() -> void:
 	address_input.position = Vector2(445, 350)
 	address_input.size = Vector2(390, 42)
 	address_input.placeholder_text = "HOST PUBLIC / LAN IP ADDRESS"
-	address_input.text = "127.0.0.1"
+	address_input.text = "43.134.27.173"
 	_style_text_input(address_input)
 	add_child(address_input)
 	port_input = _make_text_input("UDP PORT","24567",5)
@@ -242,6 +245,9 @@ func _ready() -> void:
 		add_child(player_node)
 		sfx_players[sound_name] = player_node
 	if audio_output_available: music_player.play()
+	_parse_dedicated_args()
+	if dedicated_server:
+		call_deferred("_start_dedicated_server")
 
 func _style_text_input(input: LineEdit) -> void:
 	input.add_theme_font_override("font", ui_font)
@@ -277,11 +283,82 @@ func _make_text_input(placeholder: String, default_text: String, max_length: int
 
 func _load_online_config() -> void:
 	var config := ConfigFile.new()
+	directory_url = ""
 	if config.load("user://online_config.cfg") == OK:
-		directory_url = str(config.get_value("directory","url",""))
-	elif config.load("res://online/online_config.cfg") == OK:
-		directory_url = str(config.get_value("directory","url",""))
+		directory_url = str(config.get_value("directory","url","")).strip_edges()
+	if directory_url.is_empty():
+		var bundled := ConfigFile.new()
+		if bundled.load("res://online/online_config.cfg") == OK:
+			directory_url = str(bundled.get_value("directory","url","")).strip_edges()
 	if room_directory != null: room_directory.configure(directory_url)
+
+func _parse_dedicated_args() -> void:
+	for raw_arg in OS.get_cmdline_user_args():
+		var arg: String = str(raw_arg).strip_edges()
+		if arg == "--dedicated":
+			dedicated_server = true
+		elif arg.begins_with("--port="):
+			room_port = clampi(int(arg.substr(7)), 1, 65535)
+			host_public_port = room_port
+		elif arg.begins_with("--public-port="):
+			host_public_port = clampi(int(arg.substr(14)), 1, 65535)
+		elif arg.begins_with("--public-address="):
+			host_public_address = arg.substr(17).strip_edges()
+		elif arg.begins_with("--name="):
+			host_room_name = arg.substr(7).strip_edges()
+		elif arg.begins_with("--mode="):
+			var mode_arg: String = arg.substr(7).strip_edges().to_lower()
+			match_mode = "battle_royale" if mode_arg == "battle_royale" else "campaign"
+		elif arg.begins_with("--mission="):
+			selected_level = clampi(int(arg.substr(10)), 0, LEVELS.size() - 1)
+		elif arg.begins_with("--directory="):
+			directory_url = arg.substr(12).strip_edges().trim_suffix("/")
+			if room_directory != null: room_directory.configure(directory_url)
+
+func _start_dedicated_server() -> void:
+	_leave_network(false)
+	var peer := ENetMultiplayerPeer.new()
+	var result: Error = peer.create_server(room_port, 8)
+	if result != OK:
+		push_error("Dedicated server failed to bind UDP %d (%s)" % [room_port, error_string(result)])
+		get_tree().quit(1)
+		return
+	multiplayer.multiplayer_peer = peer
+	net_host = true
+	net_active = true
+	net_role = "dedicated"
+	match_running = false
+	reconnect_enabled = false
+	room_leader_id = 0
+	network_player_name = "DEDICATED"
+	player.health = 0.0
+	room_players.clear()
+	room_roles.clear()
+	remote_players.clear()
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	screen = "lobby"
+	lobby_tab = "room"
+	net_status = "Dedicated server ready. Join and press START MATCH."
+	print("DEDICATED_READY port=%d name=%s mode=%s public=%s:%d dir=%s" % [room_port, host_room_name, match_mode, host_public_address, host_public_port, directory_url])
+	if not host_public_address.is_empty() and room_directory != null and room_directory.is_configured():
+		_register_host_room()
+
+func _is_room_leader() -> bool:
+	if net_host and not dedicated_server: return true
+	return net_active and not net_host and room_leader_id > 0 and room_leader_id == multiplayer.get_unique_id()
+
+func _refresh_room_leader() -> void:
+	if not dedicated_server:
+		room_leader_id = 1
+		return
+	if room_leader_id > 0 and str(room_roles.get(str(room_leader_id), "")) == "player":
+		return
+	room_leader_id = 0
+	for key in room_roles.keys():
+		if str(room_roles[key]) == "player":
+			room_leader_id = int(key)
+			return
 
 func _save_online_config() -> void:
 	directory_url = directory_input.text.strip_edges().trim_suffix("/")
@@ -483,6 +560,11 @@ func _process(delta: float) -> void:
 		if heartbeat_timer >= 20.0:
 			heartbeat_timer = 0.0
 			_send_host_heartbeat()
+	elif dedicated_server and net_host and host_room_id.is_empty() and not host_public_address.is_empty() and room_directory != null and room_directory.is_configured():
+		dedicated_reregister_timer += delta
+		if dedicated_reregister_timer >= 10.0:
+			dedicated_reregister_timer = 0.0
+			_register_host_room()
 	if net_active:
 		if net_host:
 			if screen == "playing":
@@ -868,6 +950,7 @@ func _host_create_room() -> void:
 	net_role = "host"
 	match_running = false
 	reconnect_enabled = false
+	room_leader_id = 1
 	network_player_name = _callsign()
 	room_players = {str(multiplayer.get_unique_id()):network_player_name}
 	room_roles = {str(multiplayer.get_unique_id()):"player"}
@@ -1042,6 +1125,7 @@ func _leave_network(show_menu: bool = true) -> void:
 	net_active = false
 	net_host = false
 	net_role = "player"
+	room_leader_id = 1
 	match_running = false
 	reconnect_enabled = false
 	reconnect_timer = 0.0
@@ -1069,6 +1153,12 @@ func _on_peer_disconnected(id: int) -> void:
 	room_players.erase(key)
 	room_roles.erase(key)
 	if net_host:
+		_refresh_room_leader()
+		if dedicated_server and remote_players.is_empty():
+			match_running = false
+			screen = "lobby"
+			lobby_tab = "room"
+			net_status = "Dedicated server ready. Join and press START MATCH."
 		_broadcast_room_roster()
 		_send_host_heartbeat()
 
@@ -1104,8 +1194,9 @@ func server_register_name(callsign: String, requested_role: String = "auto") -> 
 	safe_name = _make_callsign_unique(safe_name,key)
 	var role: String = "spectator" if requested_role == "spectator" else "player"
 	var already_player: bool = str(room_roles.get(key,"")) == "player"
+	var max_slots: int = 8 if dedicated_server else 7
 	if already_player and not match_running: role = "player"
-	elif role == "player" and (match_running or _active_player_count() >= 7): role = "spectator"
+	elif role == "player" and (match_running or _active_player_count() >= max_slots): role = "spectator"
 	room_players[key] = safe_name
 	room_roles[key] = role
 	if role == "player":
@@ -1113,13 +1204,36 @@ func server_register_name(callsign: String, requested_role: String = "auto") -> 
 		remote_players[key].name = safe_name
 	else:
 		remote_players.erase(key)
+	_refresh_room_leader()
 	_broadcast_room_roster()
-	_rpc_join_result.rpc_id(sender,role,room_players.duplicate(true),room_roles.duplicate(true),net_status,match_mode,selected_level,match_running,host_room_name)
+	_rpc_join_result.rpc_id(sender,role,room_players.duplicate(true),room_roles.duplicate(true),net_status,match_mode,selected_level,match_running,host_room_name,room_leader_id)
 	if match_running:
 		_rpc_start_match.rpc_id(sender,selected_level,match_mode == "battle_royale")
 		if multiplayer.has_multiplayer_peer():
 			_rpc_receive_snapshot.rpc_id(sender,var_to_bytes(_make_network_snapshot()).compress(FileAccess.COMPRESSION_ZSTD))
 	_send_host_heartbeat()
+
+@rpc("any_peer", "call_remote", "reliable")
+func server_request_config(new_mode: String, new_level: int) -> void:
+	if not net_host or not dedicated_server: return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if sender != room_leader_id: return
+	match_mode = "battle_royale" if new_mode == "battle_royale" else "campaign"
+	selected_level = clampi(new_level, 0, LEVELS.size() - 1)
+	net_status = "Battle Royale selected." if match_mode == "battle_royale" else "Co-op mission set to %s." % LEVELS[selected_level].name
+	_broadcast_room_roster()
+	_send_host_heartbeat()
+
+@rpc("any_peer", "call_remote", "reliable")
+func server_request_start(requested_mode: String = "", requested_level: int = -1) -> void:
+	if not net_host or not dedicated_server: return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if sender != room_leader_id: return
+	if requested_mode in ["campaign", "battle_royale"]:
+		match_mode = requested_mode
+	if requested_level >= 0:
+		selected_level = clampi(requested_level, 0, LEVELS.size() - 1)
+	_host_start_match()
 
 func _make_callsign_unique(candidate: String, ignore_key: String) -> String:
 	var base_name: String = candidate.strip_edges().substr(0,18)
@@ -1142,12 +1256,13 @@ func _make_callsign_unique(candidate: String, ignore_key: String) -> String:
 
 func _broadcast_room_roster() -> void:
 	if not net_host: return
-	_rpc_room_roster.rpc(room_players.duplicate(true),room_roles.duplicate(true),net_status,match_mode,selected_level,host_room_name)
+	_rpc_room_roster.rpc(room_players.duplicate(true),room_roles.duplicate(true),net_status,match_mode,selected_level,host_room_name,room_leader_id)
 
 @rpc("authority", "call_remote", "reliable")
-func _rpc_room_roster(roster: Dictionary, roles: Dictionary, status_text: String, host_mode: String, host_level: int, room_name: String = "Ranger Operation") -> void:
+func _rpc_room_roster(roster: Dictionary, roles: Dictionary, status_text: String, host_mode: String, host_level: int, room_name: String = "Ranger Operation", leader_id: int = 1) -> void:
 	room_players = roster.duplicate(true)
 	room_roles = roles.duplicate(true)
+	room_leader_id = leader_id
 	var local_peer_key: String = str(multiplayer.get_unique_id())
 	if room_players.has(local_peer_key): network_player_name = str(room_players[local_peer_key])
 	if room_roles.has(local_peer_key): net_role = str(room_roles[local_peer_key])
@@ -1159,10 +1274,11 @@ func _rpc_room_roster(roster: Dictionary, roles: Dictionary, status_text: String
 	if screen == "lobby": lobby_tab = "room"
 
 @rpc("authority", "call_remote", "reliable")
-func _rpc_join_result(role: String, roster: Dictionary, roles: Dictionary, status_text: String, host_mode: String, host_level: int, running: bool, room_name: String = "Ranger Operation") -> void:
+func _rpc_join_result(role: String, roster: Dictionary, roles: Dictionary, status_text: String, host_mode: String, host_level: int, running: bool, room_name: String = "Ranger Operation", leader_id: int = 1) -> void:
 	net_role = role
 	room_players = roster.duplicate(true)
 	room_roles = roles.duplicate(true)
+	room_leader_id = leader_id
 	var local_peer_key: String = str(multiplayer.get_unique_id())
 	if room_players.has(local_peer_key): network_player_name = str(room_players[local_peer_key])
 	net_status = status_text
@@ -1176,15 +1292,22 @@ func _rpc_join_result(role: String, roster: Dictionary, roles: Dictionary, statu
 
 func _host_start_match() -> void:
 	if not net_host: return
+	if dedicated_server and _active_player_count() < 1:
+		net_status = "Waiting for at least 1 player to start."
+		_broadcast_room_roster()
+		return
 	if match_mode == "battle_royale":
 		if _active_player_count() < 2:
 			net_status = "Battle Royale needs at least 2 connected players."
 			_notify(net_status)
+			_broadcast_room_roster()
 			return
 		_start_battle_royale_host()
 		return
 	_start_level(selected_level)
 	match_running = true
+	if dedicated_server:
+		player.health = 0.0
 	for key in remote_players.keys():
 		remote_players[key] = _new_remote_player(int(key))
 		remote_players[key].name = room_players.get(key, "Ranger")
@@ -1192,16 +1315,20 @@ func _host_start_match() -> void:
 	player.pos = host_spawn
 	for spawn_index in remote_players.keys().size():
 		var spawn_key: String = str(remote_players.keys()[spawn_index])
-		var remote_spawn_x: float = 280.0 + float(spawn_index)*150.0
+		var start_x: float = 150.0 if dedicated_server else 280.0
+		var remote_spawn_x: float = start_x + float(spawn_index)*150.0
 		remote_players[spawn_key].pos = Vector2(remote_spawn_x,_ground_surface_y(remote_spawn_x)-20.0)
 	_rpc_start_match.rpc(selected_level, false)
 	net_status = "Campaign co-op in progress"
+	_broadcast_room_roster()
 	_send_host_heartbeat()
 
 func _start_battle_royale_host() -> void:
 	_start_level(1)
 	match_mode = "battle_royale"
 	_configure_battle_royale_arena()
+	if dedicated_server:
+		player.health = 0.0
 	var spawn_points: Array[Vector2] = [Vector2(230,605),Vector2(800,605),Vector2(1370,605),Vector2(1940,605),Vector2(2660,605),Vector2(3230,605),Vector2(3800,605),Vector2(4370,605)]
 	player.pos = Vector2(spawn_points[0].x,_ground_surface_y(spawn_points[0].x)-20.0)
 	var peer_keys: Array = remote_players.keys()
@@ -1210,11 +1337,13 @@ func _start_battle_royale_host() -> void:
 		var key: String = str(peer_keys[i])
 		remote_players[key] = _new_remote_player(int(key))
 		remote_players[key].name = room_players.get(key, "Ranger")
-		var remote_spawn: Vector2 = spawn_points[mini(i + 1, spawn_points.size() - 1)]
+		var spawn_idx: int = mini(i if dedicated_server else (i + 1), spawn_points.size() - 1)
+		var remote_spawn: Vector2 = spawn_points[spawn_idx]
 		remote_players[key].pos = Vector2(remote_spawn.x,_ground_surface_y(remote_spawn.x)-20.0)
 	match_running = true
 	_rpc_start_match.rpc(1, true)
-	net_status = "Private Battle Royale in progress | 8-player room"
+	net_status = "Battle Royale in progress | 8-player room"
+	_broadcast_room_roster()
 	_send_host_heartbeat()
 
 func _configure_battle_royale_arena() -> void:
@@ -1375,13 +1504,14 @@ func _snapshot_player(state: Dictionary) -> Dictionary:
 
 func _make_network_snapshot() -> Dictionary:
 	var players: Dictionary = {}
-	var host_state: Dictionary = player.duplicate(true)
-	host_state.name = network_player_name
-	host_state.weapon = weapon
-	host_state.ammo = ammo.duplicate()
-	host_state.reserve = reserve_ammo.duplicate()
-	host_state.reload_timer = reload_timer
-	players[str(multiplayer.get_unique_id())] = _snapshot_player(host_state)
+	if not dedicated_server:
+		var host_state: Dictionary = player.duplicate(true)
+		host_state.name = network_player_name
+		host_state.weapon = weapon
+		host_state.ammo = ammo.duplicate()
+		host_state.reserve = reserve_ammo.duplicate()
+		host_state.reload_timer = reload_timer
+		players[str(multiplayer.get_unique_id())] = _snapshot_player(host_state)
 	for key in remote_players.keys(): players[key] = _snapshot_player(remote_players[key])
 	var compact_enemies: Array = []
 	for enemy in enemies:
@@ -1673,46 +1803,49 @@ func _update_game(delta: float) -> void:
 	shake = maxf(0, shake - delta * 24)
 	player.invuln = maxf(0, player.invuln - delta)
 	# Read left/right keys once so default UI actions and WASD cannot double-count.
-	var move: float = 0.0
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): move -= 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): move += 1.0
-	move += touch_move
-	move = clampf(move, -1.0, 1.0)
-	if move != 0: player.facing = signf(move)
-	if show_touch_controls and touch_fire and touch_aim_vector.length() > 0.16 and absf(touch_aim_vector.x) > 0.14:
-		player.facing = signf(touch_aim_vector.x)
-	player.vel.x = move * 260
-	if touch_jump_pressed and player.grounded:
-		player.vel.y = -450.0
-		_play_sfx("jump")
-	touch_jump_pressed = false
-	var jetting: bool = (Input.is_key_pressed(KEY_SHIFT) or touch_jet) and player.fuel > 0.0
-	if jetting and not was_jetting: _play_sfx("jetpack")
-	was_jetting = jetting
-	if jetting:
-		player.vel.y = move_toward(player.vel.y, -360, 1350 * delta)
-		player.fuel = maxf(0, player.fuel - 37 * delta)
-		jet_fx += delta * 18
+	if dedicated_server:
+		player.health = 0.0
 	else:
-		player.vel.y += GRAVITY * delta
-		player.fuel = minf(100, player.fuel + 16 * delta)
-	var player_was_grounded: bool = bool(player.grounded)
-	var player_previous_y: float = player.pos.y
-	player.pos.x = clampf(player.pos.x + player.vel.x * delta, 28.0, WORLD_WIDTH - 28.0)
-	player.pos.y += player.vel.y * delta
-	player.grounded = false
-	var player_landed_y: float = _find_landing_surface(player.pos.x,player_previous_y+20.0,player.pos.y+20.0,player_was_grounded,player.vel.y>=0.0)
-	if not is_inf(player_landed_y):
-		player.pos.y = player_landed_y - 20.0
-		player.vel.y = 0.0
-		player.grounded = true
-	var camera_target: float = _camera_target_for(_spectator_focus_x())
-	camera_x = lerpf(camera_x, camera_target, 1.0 - exp(-6.0 * delta))
-	if player.pos.y > 800: _damage_player(100)
-	if player.health > 0.0 and (mouse_firing or touch_fire):
-		_shoot(false)
-	elif player.health > 0.0 and (Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_K)):
-		_shoot(true)
+		var move: float = 0.0
+		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): move -= 1.0
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): move += 1.0
+		move += touch_move
+		move = clampf(move, -1.0, 1.0)
+		if move != 0: player.facing = signf(move)
+		if show_touch_controls and touch_fire and touch_aim_vector.length() > 0.16 and absf(touch_aim_vector.x) > 0.14:
+			player.facing = signf(touch_aim_vector.x)
+		player.vel.x = move * 260
+		if touch_jump_pressed and player.grounded:
+			player.vel.y = -450.0
+			_play_sfx("jump")
+		touch_jump_pressed = false
+		var jetting: bool = (Input.is_key_pressed(KEY_SHIFT) or touch_jet) and player.fuel > 0.0
+		if jetting and not was_jetting: _play_sfx("jetpack")
+		was_jetting = jetting
+		if jetting:
+			player.vel.y = move_toward(player.vel.y, -360, 1350 * delta)
+			player.fuel = maxf(0, player.fuel - 37 * delta)
+			jet_fx += delta * 18
+		else:
+			player.vel.y += GRAVITY * delta
+			player.fuel = minf(100, player.fuel + 16 * delta)
+		var player_was_grounded: bool = bool(player.grounded)
+		var player_previous_y: float = player.pos.y
+		player.pos.x = clampf(player.pos.x + player.vel.x * delta, 28.0, WORLD_WIDTH - 28.0)
+		player.pos.y += player.vel.y * delta
+		player.grounded = false
+		var player_landed_y: float = _find_landing_surface(player.pos.x,player_previous_y+20.0,player.pos.y+20.0,player_was_grounded,player.vel.y>=0.0)
+		if not is_inf(player_landed_y):
+			player.pos.y = player_landed_y - 20.0
+			player.vel.y = 0.0
+			player.grounded = true
+		var camera_target: float = _camera_target_for(_spectator_focus_x())
+		camera_x = lerpf(camera_x, camera_target, 1.0 - exp(-6.0 * delta))
+		if player.pos.y > 800: _damage_player(100)
+		if player.health > 0.0 and (mouse_firing or touch_fire):
+			_shoot(false)
+		elif player.health > 0.0 and (Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_K)):
+			_shoot(true)
 	for b in bullets:
 		b.pos += b.vel * delta
 		b.life -= delta
@@ -1760,7 +1893,7 @@ func _update_game(delta: float) -> void:
 						break
 		else:
 			var target_id: int = int(b.get("target_id",multiplayer.get_unique_id()))
-			if target_id == multiplayer.get_unique_id() and b.pos.distance_to(player.pos + Vector2(0,-10)) < 21 and player.invuln <= 0:
+			if not dedicated_server and target_id == multiplayer.get_unique_id() and b.pos.distance_to(player.pos + Vector2(0,-10)) < 21 and player.invuln <= 0:
 				_damage_player(b.damage)
 				_spawn_explosion(player.pos + Vector2(0,-12), Color("ff725e"))
 				b.life = 0
@@ -1780,7 +1913,7 @@ func _update_game(delta: float) -> void:
 		_update_enemy(enemy, delta)
 	for item in pickups:
 		var collected: bool = false
-		if player.pos.distance_to(item.pos) < 34:
+		if not dedicated_server and player.pos.distance_to(item.pos) < 34:
 			if item.kind == 0:
 				ammo[int(weapon)] = MAGAZINES[int(weapon)]
 			else:
@@ -1805,8 +1938,8 @@ func _update_game(delta: float) -> void:
 	if net_host and match_mode == "battle_royale":
 		_update_battle_royale(delta)
 	else:
-		var team_alive: bool = player.health > 0.0
-		var team_at_extraction: bool = extraction_rect.has_point(player.pos)
+		var team_alive: bool = (not dedicated_server) and player.health > 0.0
+		var team_at_extraction: bool = (not dedicated_server) and extraction_rect.has_point(player.pos)
 		if net_active and net_host:
 			for peer_key in remote_players.keys():
 				var teammate: Dictionary = remote_players[peer_key]
@@ -2143,20 +2276,29 @@ func _handle_click(point: Vector2) -> void:
 				if Rect2(490,392,300,46).has_point(point):
 					lobby_tab = "browse"
 					_refresh_room_list()
-			elif net_host:
+			elif _is_room_leader():
 				if _lobby_action_rect(0).has_point(point):
-					match_mode = "battle_royale" if match_mode == "campaign" else "campaign"
-					net_status = "Private Battle Royale selected." if match_mode == "battle_royale" else "Campaign co-op selected."
-					_broadcast_room_roster()
-					_send_host_heartbeat()
-				elif _lobby_action_rect(1).has_point(point):
-					if match_mode == "campaign":
-						selected_level = posmod(selected_level + 1, LEVELS.size())
-						net_status = "Co-op mission set to %s." % LEVELS[selected_level].name
+					var next_mode: String = "battle_royale" if match_mode == "campaign" else "campaign"
+					if net_host:
+						match_mode = next_mode
+						net_status = "Battle Royale selected." if match_mode == "battle_royale" else "Campaign co-op selected."
 						_broadcast_room_roster()
 						_send_host_heartbeat()
+					else:
+						server_request_config.rpc_id(1, next_mode, selected_level)
+				elif _lobby_action_rect(1).has_point(point):
+					if match_mode == "campaign":
+						var next_level: int = posmod(selected_level + 1, LEVELS.size())
+						if net_host:
+							selected_level = next_level
+							net_status = "Co-op mission set to %s." % LEVELS[selected_level].name
+							_broadcast_room_roster()
+							_send_host_heartbeat()
+						else:
+							server_request_config.rpc_id(1, match_mode, next_level)
 				elif _lobby_action_rect(2).has_point(point):
-					_host_start_match()
+					if net_host: _host_start_match()
+					else: server_request_start.rpc_id(1, match_mode, selected_level)
 				elif Rect2(832,548,348,44).has_point(point):
 					_leave_network()
 			elif _lobby_action_rect(2).has_point(point):
@@ -2181,7 +2323,8 @@ func _handle_click(point: Vector2) -> void:
 		if match_mode == "battle_royale":
 			if _finish_button_rect(0, 2).has_point(point):
 				if net_active and net_host: _host_start_match()
-				elif net_active: _notify("Waiting for the host to start the rematch.")
+				elif net_active and _is_room_leader(): server_request_start.rpc_id(1, "battle_royale", selected_level)
+				elif net_active: _notify("Waiting for the room leader to start the rematch.")
 				else: screen = "menu"
 			elif _finish_button_rect(1, 2).has_point(point):
 				if net_active: _leave_network()
@@ -2193,14 +2336,19 @@ func _handle_click(point: Vector2) -> void:
 						selected_level = level_index + 1
 						_host_start_match()
 					else: _leave_network()
-				elif net_active: _notify("Waiting for the host to advance the co-op campaign.")
+				elif net_active and _is_room_leader():
+					if level_index < LEVELS.size()-1: server_request_start.rpc_id(1, "campaign", level_index + 1)
+					else: _leave_network()
+				elif net_active: _notify("Waiting for the room leader to advance the co-op campaign.")
 				elif level_index < LEVELS.size()-1: _start_level(level_index + 1)
 				else: screen = "menu"
 			elif _finish_button_rect(1, 3).has_point(point):
 				if net_active and net_host:
 					selected_level = level_index
 					_host_start_match()
-				elif net_active: _notify("Waiting for the host to replay this mission.")
+				elif net_active and _is_room_leader():
+					server_request_start.rpc_id(1, "campaign", level_index)
+				elif net_active: _notify("Waiting for the room leader to replay this mission.")
 				else: _start_level(level_index)
 			elif _finish_button_rect(2, 3).has_point(point):
 				if net_active: _leave_network()
@@ -2210,7 +2358,9 @@ func _handle_click(point: Vector2) -> void:
 			if net_active and net_host:
 				selected_level = level_index
 				_host_start_match()
-			elif net_active: _notify("Waiting for the host to retry the mission.")
+			elif net_active and _is_room_leader():
+				server_request_start.rpc_id(1, match_mode, level_index)
+			elif net_active: _notify("Waiting for the room leader to retry the mission.")
 			else: _start_level(level_index)
 		elif _finish_button_rect(1, 2).has_point(point):
 			if net_active: _leave_network()
@@ -2338,18 +2488,19 @@ func _draw_finish_screen(victory: bool) -> void:
 		draw_rect(tile,Color("53625e"),false,1.0)
 		draw_string(ui_font,Vector2(tile.position.x+6,tile.position.y+22),stat_labels[i],HORIZONTAL_ALIGNMENT_CENTER,158,12,Color("9faf9f"))
 		draw_string(ui_font,Vector2(tile.position.x+6,tile.position.y+54),stat_values[i],HORIZONTAL_ALIGNMENT_CENTER,158,22,Color("f1e4c6"))
+	var can_control: bool = (not net_active) or _is_room_leader()
 	if battle_royale:
-		_button(_finish_button_rect(0, 2),"REMATCH" if (not net_active or net_host) else "WAITING FOR HOST",not net_active or net_host)
+		_button(_finish_button_rect(0, 2),"REMATCH" if can_control else "WAITING FOR LEADER",can_control)
 		_button(_finish_button_rect(1, 2),"LEAVE MATCH",false)
 	else:
-		var next_action: String = "WAIT FOR HOST" if net_active and not net_host else ("NEXT MISSION" if level_index < LEVELS.size()-1 else "RETURN TO MENU")
-		var replay_action: String = "WAIT FOR HOST" if net_active and not net_host else "REPLAY MISSION"
+		var next_action: String = "WAIT FOR LEADER" if not can_control else ("NEXT MISSION" if level_index < LEVELS.size()-1 else "RETURN TO MENU")
+		var replay_action: String = "WAIT FOR LEADER" if not can_control else "REPLAY MISSION"
 		if victory:
 			_button(_finish_button_rect(0, 3),next_action,true)
 			_button(_finish_button_rect(1, 3),replay_action,false)
 			_button(_finish_button_rect(2, 3),"MAIN MENU" if not net_active else "LEAVE ROOM",false)
 		else:
-			_button(_finish_button_rect(0, 2),"RETRY MISSION" if (not net_active or net_host) else "WAIT FOR HOST",true)
+			_button(_finish_button_rect(0, 2),"RETRY MISSION" if can_control else "WAIT FOR LEADER",true)
 			_button(_finish_button_rect(1, 2),"MAIN MENU" if not net_active else "LEAVE ROOM",false)
 	draw_string(ui_font,Vector2(370,656),"SHOTS %d  |  HITS %d  |  DAMAGE TAKEN %d" % [shots_fired,shots_hit,int(damage_taken)],HORIZONTAL_ALIGNMENT_CENTER,540,12,Color("8fa198"))
 
@@ -3355,7 +3506,7 @@ func _draw_menu() -> void:
 	draw_line(Vector2(panel.position.x+28,536),Vector2(panel.end.x-28,536),Color("33443f"),1.0)
 	draw_string(ui_font,Vector2(686,568),"CALLSIGN  |  %s" % _callsign(),HORIZONTAL_ALIGNMENT_LEFT,494,14,Color("d7e2d8"))
 	draw_string(ui_font,Vector2(686,596),"RANK  |  %s     STARS  |  %02d" % [("VETERAN" if unlocked_level >= 6 else "FIELD RANGER"),cleared_stars],HORIZONTAL_ALIGNMENT_LEFT,494,13,Color("a8bbb0"))
-	draw_string(ui_font,Vector2(72,686),"BUILD 2.0.2  |  SOLO CAMPAIGN  |  ONLINE CO-OP  |  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("9bada2"))
+	draw_string(ui_font,Vector2(72,686),"BUILD 2.0.3  |  SOLO CAMPAIGN  |  ONLINE CO-OP  |  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("9bada2"))
 	draw_string(ui_font,Vector2(908,686),"F11  FULLSCREEN",HORIZONTAL_ALIGNMENT_RIGHT,300,12,Color("7f9389"))
 
 func _draw_title_background() -> void:
@@ -3568,21 +3719,21 @@ func _draw_room_tab() -> void:
 	for peer_key in room_players.keys():
 		var operator_name: String = str(room_players[peer_key])
 		var role: String = str(room_roles.get(peer_key,"player"))
-		var host_marker: String = "  |  HOST" if str(peer_key) == "1" else ""
+		var host_marker: String = "  |  HOST" if str(peer_key) == "1" else ("  |  LEADER" if int(peer_key) == room_leader_id else "")
 		var role_marker: String = "  |  SPECTATOR" if role == "spectator" else ("  |  JOINING" if role == "pending" else "")
 		var column: int = player_index / 4
 		var row: int = player_index % 4
 		draw_string(ui_font,Vector2(100+column*540,368+row*26),"-  %s%s%s" % [operator_name,host_marker,role_marker],HORIZONTAL_ALIGNMENT_LEFT,510,14,Color("c9d5cc"))
 		player_index += 1
 	draw_string(ui_font,Vector2(100,474),"%d player%s  |  %d spectator%s" % [_active_player_count(),"" if _active_player_count() == 1 else "s",room_players.size()-_active_player_count(),"" if room_players.size()-_active_player_count() == 1 else "s"],HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("8ea095"))
-	if net_host:
+	if _is_room_leader():
 		_button(_lobby_action_rect(0),"MODE: %s" % ("BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP"),match_mode == "battle_royale")
 		var mission_label: String = "ARENA: WARZONE" if match_mode == "battle_royale" else "LEVEL %02d  |  %s" % [selected_level+1,LEVELS[selected_level].name]
 		_button(_lobby_action_rect(1),mission_label,false)
 		_button(_lobby_action_rect(2),"START / RESTART MATCH",true)
 		_button(Rect2(832,548,348,44),"LEAVE ROOM",false)
 	else:
-		draw_string(ui_font,Vector2(100,520),"WAITING FOR THE HOST TO START THE MATCH",HORIZONTAL_ALIGNMENT_LEFT,680,15,Color("ffcf9c"))
+		draw_string(ui_font,Vector2(100,520),"WAITING FOR THE ROOM LEADER TO START THE MATCH",HORIZONTAL_ALIGNMENT_LEFT,680,15,Color("ffcf9c"))
 		_button(_lobby_action_rect(2),"LEAVE ROOM",false)
 
 func _draw_connecting() -> void:
