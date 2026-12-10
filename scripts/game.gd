@@ -145,6 +145,7 @@ var net_status := "Create a room or join a host by IP address."
 var net_host := false
 var net_active := false
 var dedicated_server := false
+var dedicated_transport := "enet"
 var room_leader_id := 1
 var dedicated_reregister_timer := 0.0
 var room_port := 24567
@@ -203,11 +204,11 @@ func _ready() -> void:
 	address_input = LineEdit.new()
 	address_input.position = Vector2(445, 350)
 	address_input.size = Vector2(390, 42)
-	address_input.placeholder_text = "HOST PUBLIC / LAN IP ADDRESS"
-	address_input.text = "43.134.27.173"
+	address_input.placeholder_text = "WSS URL OR LAN IP ADDRESS"
+	address_input.text = "wss://battlerush2d.projectar.web.id/coop"
 	_style_text_input(address_input)
 	add_child(address_input)
-	port_input = _make_text_input("UDP PORT","24567",5)
+	port_input = _make_text_input("PORT (LAN UDP)","443",5)
 	room_name_input = _make_text_input("ROOM NAME","Ranger Operation",40)
 	public_address_input = _make_text_input("PLAYIT.GG PUBLIC ADDRESS","",120)
 	public_port_input = _make_text_input("PUBLIC PORT","24567",5)
@@ -297,6 +298,8 @@ func _parse_dedicated_args() -> void:
 		var arg: String = str(raw_arg).strip_edges()
 		if arg == "--dedicated":
 			dedicated_server = true
+		elif arg.begins_with("--transport="):
+			dedicated_transport = arg.substr(12).strip_edges().to_lower()
 		elif arg.begins_with("--port="):
 			room_port = clampi(int(arg.substr(7)), 1, 65535)
 			host_public_port = room_port
@@ -317,10 +320,18 @@ func _parse_dedicated_args() -> void:
 
 func _start_dedicated_server() -> void:
 	_leave_network(false)
-	var peer := ENetMultiplayerPeer.new()
-	var result: Error = peer.create_server(room_port, 8)
+	var peer: MultiplayerPeer
+	var result: Error
+	if dedicated_transport == "ws":
+		var ws_peer := WebSocketMultiplayerPeer.new()
+		result = ws_peer.create_server(room_port, "127.0.0.1")
+		peer = ws_peer
+	else:
+		var enet_peer := ENetMultiplayerPeer.new()
+		result = enet_peer.create_server(room_port, 8)
+		peer = enet_peer
 	if result != OK:
-		push_error("Dedicated server failed to bind UDP %d (%s)" % [room_port, error_string(result)])
+		push_error("Dedicated server failed to bind %s port %d (%s)" % [dedicated_transport, room_port, error_string(result)])
 		get_tree().quit(1)
 		return
 	multiplayer.multiplayer_peer = peer
@@ -340,7 +351,7 @@ func _start_dedicated_server() -> void:
 	screen = "lobby"
 	lobby_tab = "room"
 	net_status = "Dedicated server ready. Join and press START MATCH."
-	print("DEDICATED_READY port=%d name=%s mode=%s public=%s:%d dir=%s" % [room_port, host_room_name, match_mode, host_public_address, host_public_port, directory_url])
+	print("DEDICATED_READY transport=%s port=%d name=%s mode=%s public=%s:%d dir=%s" % [dedicated_transport, room_port, host_room_name, match_mode, host_public_address, host_public_port, directory_url])
 	if not host_public_address.is_empty() and room_directory != null and room_directory.is_configured():
 		_register_host_room()
 
@@ -1024,11 +1035,29 @@ func _client_join_room(address_override: String = "", port_override: int = -1, r
 		return
 	_connect_to(address,port,role,false)
 
+func _close_multiplayer_peer() -> void:
+	if multiplayer.has_multiplayer_peer():
+		if multiplayer.multiplayer_peer is ENetMultiplayerPeer or multiplayer.multiplayer_peer is WebSocketMultiplayerPeer:
+			multiplayer.multiplayer_peer.close()
+		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+
 func _connect_to(address: String, port: int, role: String, is_reconnect: bool) -> void:
 	var previous_attempts: int = reconnect_attempts
 	_leave_network(false)
-	var peer := ENetMultiplayerPeer.new()
-	var result: Error = peer.create_client(address, port)
+	var peer: MultiplayerPeer
+	var result: Error
+	var use_ws: bool = address.begins_with("ws://") or address.begins_with("wss://")
+	if not use_ws and port == 443 and address.contains(".") and not address.is_valid_ip_address():
+		address = "wss://" + address
+		use_ws = true
+	if use_ws:
+		var ws_peer := WebSocketMultiplayerPeer.new()
+		result = ws_peer.create_client(address)
+		peer = ws_peer
+	else:
+		var enet_peer := ENetMultiplayerPeer.new()
+		result = enet_peer.create_client(address, port)
+		peer = enet_peer
 	if result != OK:
 		net_status = "Could not start connection (%s)." % error_string(result)
 		_notify(net_status)
@@ -1047,7 +1076,7 @@ func _connect_to(address: String, port: int, role: String, is_reconnect: bool) -
 	reconnect_enabled = true
 	reconnect_attempts = previous_attempts if is_reconnect else 0
 	network_player_name = _callsign()
-	net_status = "Connecting to %s:%d..." % [address, port]
+	net_status = "Connecting to %s..." % address if use_ws else "Connecting to %s:%d..." % [address, port]
 	multiplayer.connected_to_server.connect(_on_connected_to_server)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
@@ -1065,9 +1094,7 @@ func _handle_connection_lost(reason: String) -> void:
 		net_active = false
 		net_host = false
 		remote_players.clear()
-		if multiplayer.has_multiplayer_peer():
-			if multiplayer.multiplayer_peer is ENetMultiplayerPeer: multiplayer.multiplayer_peer.close()
-			multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+		_close_multiplayer_peer()
 	else:
 		reconnect_enabled = false
 		_leave_network(false)
@@ -1118,10 +1145,7 @@ func _leave_network(show_menu: bool = true) -> void:
 	if multiplayer.connected_to_server.is_connected(_on_connected_to_server): multiplayer.connected_to_server.disconnect(_on_connected_to_server)
 	if multiplayer.connection_failed.is_connected(_on_connection_failed): multiplayer.connection_failed.disconnect(_on_connection_failed)
 	if multiplayer.server_disconnected.is_connected(_on_server_disconnected): multiplayer.server_disconnected.disconnect(_on_server_disconnected)
-	if multiplayer.has_multiplayer_peer():
-		if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
-			multiplayer.multiplayer_peer.close()
-		multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	_close_multiplayer_peer()
 	net_active = false
 	net_host = false
 	net_role = "player"
@@ -3603,7 +3627,7 @@ func _room_card_rect(index: int) -> Rect2:
 func _draw_lobby() -> void:
 	_draw_title_background()
 	draw_string(ui_font,Vector2(0,66),"ONLINE OPERATIONS",HORIZONTAL_ALIGNMENT_CENTER,W,30,Color("f4dbab"))
-	draw_string(ui_font,Vector2(0,94),"ROOM DIRECTORY  |  PLAYIT.GG / DIRECT UDP  |  UP TO 8 PLAYERS",HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("bdc8be"))
+	draw_string(ui_font,Vector2(0,94),"ROOM DIRECTORY  |  CLOUDFLARE WSS / LAN UDP  |  UP TO 8 PLAYERS",HORIZONTAL_ALIGNMENT_CENTER,W,13,Color("bdc8be"))
 	_button(_lobby_back_rect(),"MAIN MENU",false)
 	var tab_names: Array = ["BROWSE ROOMS","HOST ROOM","DIRECT JOIN","ROOM"]
 	for i in 4:
@@ -3647,7 +3671,9 @@ func _draw_browse_tab() -> void:
 		var mission_index: int = clampi(int(selected_room.get("mission",0)),0,LEVELS.size()-1)
 		draw_string(ui_font,Vector2(838,342),"MISSION  %s" % LEVELS[mission_index].name.to_upper(),HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
 		draw_string(ui_font,Vector2(838,366),"PLAYERS  %d / %d" % [int(selected_room.get("players",1)),int(selected_room.get("max_players",8))],HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
-		draw_string(ui_font,Vector2(838,390),"ADDRESS  %s:%d" % [str(selected_room.get("address","")),int(selected_room.get("port",24567))],HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
+		var room_addr: String = str(selected_room.get("address",""))
+		var addr_display: String = room_addr if (room_addr.begins_with("ws://") or room_addr.begins_with("wss://")) else "%s:%d" % [room_addr,int(selected_room.get("port",24567))]
+		draw_string(ui_font,Vector2(838,390),"ADDRESS  %s" % addr_display,HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("c8d5ca"))
 		if bool(selected_room.get("is_private",false)): draw_string(ui_font,Vector2(838,414),"PRIVATE ROOM  |  CODE REQUIRED",HORIZONTAL_ALIGNMENT_LEFT,330,13,Color("ffcf9c"))
 	_button(Rect2(838,430,330,40),"JOIN SELECTED ROOM",not selected_room.is_empty())
 	_button(Rect2(838,530,330,40),"JOIN BY CODE",true)
@@ -3709,7 +3735,8 @@ func _draw_room_tab() -> void:
 	draw_string(ui_font,Vector2(100,224),host_room_name.to_upper() if not host_room_name.is_empty() else "RANGER OPERATION",HORIZONTAL_ALIGNMENT_LEFT,760,24,Color("f4dbab"))
 	draw_string(ui_font,Vector2(100,252),"%s  |  %s" % ["BATTLE ROYALE" if match_mode == "battle_royale" else "CAMPAIGN CO-OP",net_status],HORIZONTAL_ALIGNMENT_LEFT,960,13,Color("aebbb1"))
 	if not host_public_address.is_empty():
-		draw_string(ui_font,Vector2(100,276),"PUBLIC  %s:%d" % [host_public_address,host_public_port],HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("91b58e"))
+		var pub_display: String = host_public_address if (host_public_address.begins_with("ws://") or host_public_address.begins_with("wss://")) else "%s:%d" % [host_public_address,host_public_port]
+		draw_string(ui_font,Vector2(100,276),"SERVER  %s" % pub_display,HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("91b58e"))
 	else:
 		draw_string(ui_font,Vector2(100,276),"LAN / DIRECT  |  UDP %d" % room_port,HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("91b58e"))
 	if not host_room_id.is_empty(): draw_string(ui_font,Vector2(100,298),"DIRECTORY ID  %s" % host_room_id,HORIZONTAL_ALIGNMENT_LEFT,760,12,Color("87968c"))

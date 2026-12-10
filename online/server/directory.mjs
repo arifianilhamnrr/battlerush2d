@@ -1,9 +1,15 @@
 import http from "node:http";
+import net from "node:net";
 import crypto from "node:crypto";
 
 const PORT = Number(process.env.PORT || 8787);
-const HOST = process.env.HOST || "0.0.0.0";
+const HOST = process.env.HOST || "127.0.0.1";
 const ROOM_TTL_SECONDS = 120;
+
+const WS_ROUTES = {
+  "/coop": { host: "127.0.0.1", port: Number(process.env.COOP_PORT || 24567) },
+  "/br": { host: "127.0.0.1", port: Number(process.env.BR_PORT || 24568) },
+};
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -111,12 +117,13 @@ const server = http.createServer(async (req, res) => {
   const path = url.pathname;
 
   try {
-    if (req.method === "GET" && path === "/health") {
+    if (req.method === "GET" && (path === "/" || path === "/health")) {
       cleanup();
       return sendJson(res, {
         ok: true,
         service: "battlerush2d-directory",
         rooms: rooms.size,
+        ws_routes: Object.keys(WS_ROUTES),
       });
     }
 
@@ -150,7 +157,7 @@ const server = http.createServer(async (req, res) => {
 
       const name = clean(body.name, 40);
       const hostName = clean(body.host_name, 24);
-      const address = clean(body.address, 120);
+      const address = clean(body.address, 160);
       const port = Number(body.port);
       const mode = body.mode === "battle_royale" ? "battle_royale" : "campaign";
       const mission = Math.max(0, Math.min(9, Number(body.mission) || 0));
@@ -252,6 +259,49 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// Transparent WebSocket reverse-proxy for Godot WebSocketMultiplayerPeer rooms (/coop, /br).
+server.on("upgrade", (req, clientSocket, head) => {
+  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const routeKey = url.pathname.replace(/\/+$/, "") || "/";
+  const target = WS_ROUTES[routeKey];
+  if (!target) {
+    clientSocket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    clientSocket.destroy();
+    return;
+  }
+
+  const upstream = net.connect(target.port, target.host, () => {
+    const headerLines = [`GET / HTTP/1.1`];
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      const name = req.rawHeaders[i];
+      const value = req.rawHeaders[i + 1];
+      if (name.toLowerCase() === "host") {
+        headerLines.push(`Host: ${target.host}:${target.port}`);
+      } else {
+        headerLines.push(`${name}: ${value}`);
+      }
+    }
+    upstream.write(headerLines.join("\r\n") + "\r\n\r\n");
+    if (head && head.length > 0) upstream.write(head);
+    upstream.pipe(clientSocket);
+    clientSocket.pipe(upstream);
+  });
+
+  const cleanupSockets = () => {
+    if (!upstream.destroyed) upstream.destroy();
+    if (!clientSocket.destroyed) clientSocket.destroy();
+  };
+  upstream.on("error", () => {
+    if (!clientSocket.destroyed) {
+      clientSocket.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+    }
+    cleanupSockets();
+  });
+  clientSocket.on("error", cleanupSockets);
+  upstream.on("close", cleanupSockets);
+  clientSocket.on("close", cleanupSockets);
+});
+
 server.listen(PORT, HOST, () => {
-  console.log(`BattleRush2D directory listening on http://${HOST}:${PORT}`);
+  console.log(`BattleRush2D gateway listening on http://${HOST}:${PORT}`);
 });
