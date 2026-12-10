@@ -175,11 +175,25 @@ var mouse_firing := false
 var mouse_touch_active := false
 var show_touch_controls := false
 var touch_controls_preview := false
+var gamepad_active := false
+var active_joypad_id := 0
+var gamepad_move := 0.0
+var gamepad_aim_dir := Vector2.RIGHT
+var gamepad_aim_active := false
+var gamepad_jump_pressed := false
+var gamepad_jet := false
+var gamepad_fire := false
+var ui_focus_index := 0
+var ui_nav_cooldown := 0.0
+var last_focus_context := ""
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_configure_display()
 	get_viewport().size_changed.connect(_on_viewport_size_changed)
+	Input.joy_connection_changed.connect(_on_joy_connection_changed)
+	var connected_pads: PackedInt32Array = Input.get_connected_joypads()
+	if not connected_pads.is_empty(): active_joypad_id = connected_pads[0]
 	audio_output_available = DisplayServer.get_name() != "headless"
 	show_touch_controls = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available()
 	var font_resource: Font = load("res://assets/fonts/Rajdhani-SemiBold.ttf") as Font
@@ -557,6 +571,7 @@ func _process(delta: float) -> void:
 	menu_time += delta
 	if screen in ["victory","gameover"]: finish_time += delta
 	if ui_notice_timer > 0.0: ui_notice_timer = maxf(0.0,ui_notice_timer-delta)
+	_poll_gamepad(delta)
 	_update_overlay_visibility()
 	if screen == "victory": victory_elapsed += delta
 	if screen == "playing": level_transition_alpha = maxf(0.0,level_transition_alpha-delta*1.8)
@@ -632,6 +647,183 @@ func _handle_back_action() -> void:
 		if net_active: _leave_network()
 		else: screen = "menu"
 
+func _on_joy_connection_changed(device: int, connected: bool) -> void:
+	if dedicated_server: return
+	if connected:
+		active_joypad_id = device
+		var joy_name: String = Input.get_joy_name(device).strip_edges()
+		_notify("Controller connected: %s" % (joy_name if not joy_name.is_empty() else "Gamepad"))
+	else:
+		var remaining: PackedInt32Array = Input.get_connected_joypads()
+		if remaining.is_empty():
+			gamepad_active = false
+			gamepad_move = 0.0
+			gamepad_fire = false
+			gamepad_jet = false
+			_notify("Controller disconnected.")
+		else:
+			active_joypad_id = remaining[0]
+
+func _should_draw_touch_controls() -> bool:
+	return touch_controls_preview or (show_touch_controls and not gamepad_active)
+
+func _focusable_rects_for_screen() -> Array[Rect2]:
+	var items: Array[Rect2] = []
+	if screen == "menu":
+		for i in 4: items.append(_menu_button_rect(i))
+	elif screen == "pause":
+		for i in 4: items.append(_pause_button_rect(i))
+	elif screen == "connecting":
+		items.append(_connecting_cancel_rect())
+	elif screen == "victory":
+		var count: int = 2 if match_mode == "battle_royale" else 3
+		for i in count: items.append(_finish_button_rect(i, count))
+	elif screen == "gameover":
+		for i in 2: items.append(_finish_button_rect(i, 2))
+	elif screen == "settings":
+		for i in 4: items.append(_settings_slider_hit_rect(i))
+		items.append(_settings_toggle_rect(0, 0))
+		items.append(_settings_toggle_rect(1, 0))
+		items.append(_settings_toggle_rect(0, 1))
+		items.append(_settings_toggle_rect(1, 1))
+		items.append(_settings_back_rect())
+	elif screen == "lobby":
+		if lobby_tab == "browse":
+			for i in mini(room_list.size(), 5): items.append(_room_card_rect(i))
+			items.append(Rect2(838,430,330,40))
+			items.append(Rect2(838,530,330,40))
+			items.append(Rect2(838,580,330,40))
+			items.append(_lobby_back_rect())
+		elif lobby_tab == "host":
+			items.append(_lobby_action_rect(0))
+			items.append(_lobby_action_rect(1))
+			items.append(_lobby_action_rect(2))
+			items.append(Rect2(832,548,168,44))
+			items.append(Rect2(1012,548,168,44))
+			items.append(_lobby_back_rect())
+		elif lobby_tab == "direct":
+			items.append(Rect2(390,442,242,44))
+			items.append(Rect2(648,442,242,44))
+			items.append(Rect2(390,502,500,44))
+			items.append(_lobby_back_rect())
+		else:
+			if not net_active:
+				items.append(Rect2(490,392,300,46))
+			elif _is_room_leader():
+				items.append(_lobby_action_rect(0))
+				items.append(_lobby_action_rect(1))
+				items.append(_lobby_action_rect(2))
+				items.append(Rect2(832,548,348,44))
+			else:
+				items.append(_lobby_action_rect(2))
+			items.append(_lobby_back_rect())
+	return items
+
+func _sync_ui_focus_context() -> Array[Rect2]:
+	var ctx: String = "%s|%s|%s|%d" % [screen, lobby_tab, str(net_active), room_list.size()]
+	var items: Array[Rect2] = _focusable_rects_for_screen()
+	if ctx != last_focus_context:
+		last_focus_context = ctx
+		ui_focus_index = clampi(ui_focus_index, 0, maxi(0, items.size() - 1))
+	elif not items.is_empty():
+		ui_focus_index = clampi(ui_focus_index, 0, items.size() - 1)
+	return items
+
+func _move_ui_focus(step: int) -> void:
+	var items: Array[Rect2] = _sync_ui_focus_context()
+	if items.is_empty(): return
+	ui_focus_index = posmod(ui_focus_index + step, items.size())
+	ui_mouse = items[ui_focus_index].get_center()
+
+func _handle_ui_horizontal(dir: int) -> void:
+	var items: Array[Rect2] = _sync_ui_focus_context()
+	if items.is_empty(): return
+	if screen == "settings" and ui_focus_index >= 0 and ui_focus_index < 4:
+		var categories: Array[String] = ["music", "shooting", "explosions", "environment"]
+		var cat: String = categories[ui_focus_index]
+		_set_audio_level(cat, float(audio_levels[cat]) + float(dir) * 0.05)
+		return
+	_move_ui_focus(dir)
+
+func _activate_ui_focus() -> void:
+	var items: Array[Rect2] = _sync_ui_focus_context()
+	if items.is_empty(): return
+	var rect: Rect2 = items[clampi(ui_focus_index, 0, items.size() - 1)]
+	if screen == "settings" and ui_focus_index >= 0 and ui_focus_index < 4:
+		_handle_ui_horizontal(1)
+		return
+	_handle_click(rect.get_center())
+
+func _cycle_lobby_tab(step: int) -> void:
+	if screen != "lobby": return
+	var tabs: Array[String] = ["browse", "host", "direct", "room"]
+	var idx: int = tabs.find(lobby_tab)
+	if idx < 0: idx = 0
+	lobby_tab = tabs[posmod(idx + step, tabs.size())]
+	ui_focus_index = 0
+	if lobby_tab == "browse": _refresh_room_list()
+	elif lobby_tab == "room" and not net_active: net_status = "Not connected. Create or join a room first."
+
+func _poll_gamepad(delta: float) -> void:
+	if dedicated_server: return
+	if ui_nav_cooldown > 0.0:
+		ui_nav_cooldown = maxf(0.0, ui_nav_cooldown - delta)
+	var pads: PackedInt32Array = Input.get_connected_joypads()
+	if pads.is_empty():
+		gamepad_move = 0.0
+		gamepad_fire = false
+		gamepad_jet = false
+		return
+	var dev: int = active_joypad_id if pads.has(active_joypad_id) else pads[0]
+	var lx: float = Input.get_joy_axis(dev, JOY_AXIS_LEFT_X)
+	var ly: float = Input.get_joy_axis(dev, JOY_AXIS_LEFT_Y)
+	var rx: float = Input.get_joy_axis(dev, JOY_AXIS_RIGHT_X)
+	var ry: float = Input.get_joy_axis(dev, JOY_AXIS_RIGHT_Y)
+	var lt: float = Input.get_joy_axis(dev, JOY_AXIS_TRIGGER_LEFT)
+	var rt: float = Input.get_joy_axis(dev, JOY_AXIS_TRIGGER_RIGHT)
+	var dpad_x: float = float(int(Input.is_joy_button_pressed(dev, JOY_BUTTON_DPAD_RIGHT)) - int(Input.is_joy_button_pressed(dev, JOY_BUTTON_DPAD_LEFT)))
+	var btn_fire: bool = Input.is_joy_button_pressed(dev, JOY_BUTTON_X)
+	var btn_jet: bool = Input.is_joy_button_pressed(dev, JOY_BUTTON_B)
+	if absf(lx) > 0.30 or absf(ly) > 0.30 or absf(rx) > 0.30 or absf(ry) > 0.30 or lt > 0.35 or rt > 0.35:
+		gamepad_active = true
+		active_joypad_id = dev
+	if screen == "playing":
+		if absf(dpad_x) > 0.1:
+			gamepad_move = dpad_x
+		elif absf(lx) > 0.24:
+			gamepad_move = clampf(lx, -1.0, 1.0)
+		else:
+			gamepad_move = 0.0
+		var rvec := Vector2(rx, ry)
+		if rvec.length() > 0.24:
+			gamepad_aim_dir = rvec.normalized()
+			gamepad_aim_active = true
+		elif absf(gamepad_move) > 0.1 and not gamepad_fire:
+			gamepad_aim_active = false
+		gamepad_fire = (rt > 0.35) or btn_fire
+		gamepad_jet = (lt > 0.35) or btn_jet
+	else:
+		gamepad_move = 0.0
+		gamepad_fire = false
+		gamepad_jet = false
+		if gamepad_active:
+			var items: Array[Rect2] = _sync_ui_focus_context()
+			if not items.is_empty():
+				ui_mouse = items[ui_focus_index].get_center()
+			if ui_nav_cooldown <= 0.0:
+				if ly > 0.55:
+					_move_ui_focus(1)
+					ui_nav_cooldown = 0.18
+				elif ly < -0.55:
+					_move_ui_focus(-1)
+					ui_nav_cooldown = 0.18
+				elif lx > 0.55:
+					_handle_ui_horizontal(1)
+					ui_nav_cooldown = 0.16
+				elif lx < -0.55:
+					_handle_ui_horizontal(-1)
+					ui_nav_cooldown = 0.16
+
 func _clear_gameplay_inputs() -> void:
 	pending_touch.clear()
 	move_touch_id = -1
@@ -644,6 +836,10 @@ func _clear_gameplay_inputs() -> void:
 	touch_jump_pressed = false
 	touch_jet = false
 	touch_fire = false
+	gamepad_move = 0.0
+	gamepad_jump_pressed = false
+	gamepad_jet = false
+	gamepad_fire = false
 	mouse_firing = false
 	mouse_touch_active = false
 
@@ -715,11 +911,46 @@ func _input(event: InputEvent) -> void:
 						_play_sfx("jump")
 		elif event.keycode == KEY_ESCAPE:
 			_handle_back_action()
+	if event is InputEventJoypadMotion:
+		if absf(event.axis_value) > 0.35:
+			gamepad_active = true
+			active_joypad_id = event.device
+	if event is InputEventJoypadButton and event.pressed:
+		gamepad_active = true
+		active_joypad_id = event.device
+		if screen == "playing":
+			match event.button_index:
+				JOY_BUTTON_A:
+					gamepad_jump_pressed = true
+					network_jump_pressed = true
+				JOY_BUTTON_Y:
+					if net_active and not net_host: _send_network_input_edge_reload()
+					else: _reload()
+				JOY_BUTTON_LEFT_SHOULDER:
+					weapon = posmod(weapon - 1, WEAPON_NAMES.size())
+				JOY_BUTTON_RIGHT_SHOULDER:
+					weapon = posmod(weapon + 1, WEAPON_NAMES.size())
+				JOY_BUTTON_START, JOY_BUTTON_BACK:
+					_handle_back_action()
+		else:
+			match event.button_index:
+				JOY_BUTTON_DPAD_UP: _move_ui_focus(-1)
+				JOY_BUTTON_DPAD_DOWN: _move_ui_focus(1)
+				JOY_BUTTON_DPAD_LEFT: _handle_ui_horizontal(-1)
+				JOY_BUTTON_DPAD_RIGHT: _handle_ui_horizontal(1)
+				JOY_BUTTON_LEFT_SHOULDER: _cycle_lobby_tab(-1)
+				JOY_BUTTON_RIGHT_SHOULDER: _cycle_lobby_tab(1)
+				JOY_BUTTON_A: _activate_ui_focus()
+				JOY_BUTTON_B, JOY_BUTTON_BACK: _handle_back_action()
+				JOY_BUTTON_START:
+					if screen == "pause": _handle_back_action()
+					else: _activate_ui_focus()
 	if event is InputEventMouseButton:
 		# Ignore touch-emulated mouse events so touching movement/UI never misfires the weapon.
 		if event.device == InputEvent.DEVICE_ID_EMULATION: return
+		gamepad_active = false
 		var mouse_ui: Vector2 = _ui_point(event.position)
-		if not show_touch_controls:
+		if not _should_draw_touch_controls():
 			last_mouse = _aim_point(event.position)
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
@@ -728,7 +959,7 @@ func _input(event: InputEvent) -> void:
 						_clear_gameplay_inputs()
 						local_paused = net_active and not net_host
 						screen = "pause"
-					elif show_touch_controls:
+					elif _should_draw_touch_controls():
 						if _handle_touch_press(-99, mouse_ui):
 							mouse_touch_active = true
 						mouse_firing = false
@@ -752,6 +983,7 @@ func _input(event: InputEvent) -> void:
 		elif event.pressed and screen == "playing" and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			weapon = posmod(weapon - 1, WEAPON_NAMES.size())
 	if event is InputEventScreenTouch:
+		gamepad_active = false
 		var touch_ui: Vector2 = _ui_point(event.position)
 		if screen == "playing":
 			if event.pressed:
@@ -775,7 +1007,7 @@ func _input(event: InputEvent) -> void:
 			if pending_touch.has(-99):
 				pending_touch[-99] = motion_ui
 				_update_touch_controls()
-		elif not show_touch_controls:
+		elif not _should_draw_touch_controls():
 			last_mouse = _aim_point(event.position)
 		if screen == "settings" and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			_handle_click(motion_ui)
@@ -907,7 +1139,11 @@ func _current_aim_direction(player_pos: Vector2, keyboard_aim: bool = false) -> 
 		if Input.is_key_pressed(KEY_UP): kb.y = -0.65
 		elif Input.is_key_pressed(KEY_DOWN): kb.y = 0.65
 		return kb.normalized()
-	if show_touch_controls:
+	if gamepad_active:
+		if gamepad_aim_active and gamepad_aim_dir.length() > 0.1:
+			return gamepad_aim_dir.normalized()
+		return Vector2(float(player["facing"]), 0.0)
+	if _should_draw_touch_controls():
 		if touch_fire and touch_aim_vector.length() > 0.14:
 			return touch_aim_vector.normalized()
 		if touch_aim_active and touch_aim_dir.length() > 0.1:
@@ -1411,12 +1647,13 @@ func _send_network_input(delta: float) -> void:
 	var move_x: float = 0.0
 	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): move_x -= 1.0
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): move_x += 1.0
-	move_x += touch_move
+	move_x += touch_move + gamepad_move
 	var aim: Vector2 = _current_aim_direction(player.pos, false)
-	var input_packet := {"move":clampf(move_x,-1.0,1.0), "jet":Input.is_key_pressed(KEY_SHIFT) or touch_jet, "jump":network_jump_pressed, "fire":mouse_firing or Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_K) or touch_fire, "reload":network_reload_pressed, "weapon":weapon, "aim":aim}
+	var input_packet := {"move":clampf(move_x,-1.0,1.0), "jet":Input.is_key_pressed(KEY_SHIFT) or touch_jet or gamepad_jet, "jump":network_jump_pressed, "fire":mouse_firing or Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_K) or touch_fire or gamepad_fire, "reload":network_reload_pressed, "weapon":weapon, "aim":aim}
 	server_submit_input.rpc_id(1,input_packet)
 	network_jump_pressed = false
 	touch_jump_pressed = false
+	gamepad_jump_pressed = false
 	network_reload_pressed = false
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
@@ -1834,17 +2071,20 @@ func _update_game(delta: float) -> void:
 		var move: float = 0.0
 		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): move -= 1.0
 		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): move += 1.0
-		move += touch_move
+		move += touch_move + gamepad_move
 		move = clampf(move, -1.0, 1.0)
 		if move != 0: player.facing = signf(move)
-		if show_touch_controls and touch_fire and touch_aim_vector.length() > 0.16 and absf(touch_aim_vector.x) > 0.14:
+		if _should_draw_touch_controls() and touch_fire and touch_aim_vector.length() > 0.16 and absf(touch_aim_vector.x) > 0.14:
 			player.facing = signf(touch_aim_vector.x)
+		elif gamepad_active and gamepad_aim_active and absf(gamepad_aim_dir.x) > 0.14:
+			player.facing = signf(gamepad_aim_dir.x)
 		player.vel.x = move * 260
-		if touch_jump_pressed and player.grounded:
+		if (touch_jump_pressed or gamepad_jump_pressed) and player.grounded:
 			player.vel.y = -450.0
 			_play_sfx("jump")
 		touch_jump_pressed = false
-		var jetting: bool = (Input.is_key_pressed(KEY_SHIFT) or touch_jet) and player.fuel > 0.0
+		gamepad_jump_pressed = false
+		var jetting: bool = (Input.is_key_pressed(KEY_SHIFT) or touch_jet or gamepad_jet) and player.fuel > 0.0
 		if jetting and not was_jetting: _play_sfx("jetpack")
 		was_jetting = jetting
 		if jetting:
@@ -1867,7 +2107,7 @@ func _update_game(delta: float) -> void:
 		var camera_target: float = _camera_target_for(_spectator_focus_x())
 		camera_x = lerpf(camera_x, camera_target, 1.0 - exp(-6.0 * delta))
 		if player.pos.y > 800: _damage_player(100)
-		if player.health > 0.0 and (mouse_firing or touch_fire):
+		if player.health > 0.0 and (mouse_firing or touch_fire or gamepad_fire):
 			_shoot(false)
 		elif player.health > 0.0 and (Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_K)):
 			_shoot(true)
@@ -2414,6 +2654,7 @@ func _draw() -> void:
 		if screen == "pause": _draw_pause_menu()
 		elif screen == "victory": _draw_finish_screen(true)
 		elif screen == "gameover": _draw_finish_screen(false)
+		if screen != "playing": _draw_gamepad_focus()
 		if screen == "playing" and (net_role == "spectator" or (match_mode == "battle_royale" and player.health <= 0.0)):
 			_draw_spectator_banner()
 		if ui_notice_timer > 0.0 and not ui_notice.is_empty(): _draw_notice()
@@ -2424,9 +2665,24 @@ func _draw() -> void:
 		elif screen == "lobby": _draw_lobby()
 		elif screen == "connecting": _draw_connecting()
 		elif screen == "settings": _draw_settings()
+		_draw_gamepad_focus()
 		if ui_notice_timer > 0.0 and not ui_notice.is_empty(): _draw_notice()
 	_draw_corner_logo()
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+func _draw_gamepad_focus() -> void:
+	if not gamepad_active or screen == "playing": return
+	var items: Array[Rect2] = _sync_ui_focus_context()
+	if items.is_empty(): return
+	var rect: Rect2 = items[clampi(ui_focus_index, 0, items.size() - 1)].grow(4.0)
+	var pulse: float = 0.72 + 0.28 * sin(menu_time * 6.0)
+	var col := Color(0.98, 0.82, 0.42, pulse)
+	draw_rect(rect, col, false, 2.5)
+	var c: float = 10.0
+	draw_line(rect.position, rect.position + Vector2(c, 0), Color("fff6db"), 3.0)
+	draw_line(rect.position, rect.position + Vector2(0, c), Color("fff6db"), 3.0)
+	draw_line(rect.end, rect.end - Vector2(c, 0), Color("fff6db"), 3.0)
+	draw_line(rect.end, rect.end - Vector2(0, c), Color("fff6db"), 3.0)
 
 func _draw_app_backdrop() -> void:
 	var view: Vector2 = _view_size()
@@ -2828,7 +3084,7 @@ func _draw_world() -> void:
 	if net_active:
 		draw_rect(Rect2(player.pos.x-53,player.pos.y-63,106,18),Color(0.04,0.07,0.08,0.72),true)
 		draw_string(ui_font,player.pos+Vector2(-50,-49),network_player_name,HORIZONTAL_ALIGNMENT_CENTER,100,13,Color("78c7ff"))
-	if (Input.is_key_pressed(KEY_SHIFT) or touch_jet) and player.fuel > 0:
+	if (Input.is_key_pressed(KEY_SHIFT) or touch_jet or gamepad_jet) and player.fuel > 0:
 		var jet_x: float = -13.0 * player.facing
 		var flame_len: float = 18.0 + sin(jet_fx) * 6.0
 		draw_circle(player.pos + Vector2(jet_x, 16), 12.0 + sin(jet_fx) * 2.0, Color(1.0,0.36,0.08,0.22))
@@ -3349,11 +3605,12 @@ func _draw_hud() -> void:
 			var marker: String = " | HOST" if str(key) == "1" else ""
 			draw_string(ui_font,squad_rect.position+Vector2(70,18+float(row)*20),"%s%s" % [str(room_players[key]),marker],HORIZONTAL_ALIGNMENT_LEFT,192,12,Color("c6d2ca"))
 			row += 1
-	if show_touch_controls:
+	if _should_draw_touch_controls():
 		_draw_touch_controls()
 	else:
 		_draw_weapon_slots()
-		draw_string(ui_font,Vector2(20,690),"A/D MOVE   SPACE JUMP   SHIFT JET   LMB FIRE   R RELOAD   ESC PAUSE",HORIZONTAL_ALIGNMENT_LEFT,720,12,Color(0.80,0.86,0.82,0.78))
+		var controls_hint: String = "LS/DPAD MOVE   RS AIM   A JUMP   L2/B JET   R2/X FIRE   Y RELOAD   LB/RB WPN   START PAUSE" if gamepad_active else "A/D MOVE   SPACE JUMP   SHIFT JET   LMB FIRE   R RELOAD   ESC PAUSE"
+		draw_string(ui_font,Vector2(20,690),controls_hint,HORIZONTAL_ALIGNMENT_LEFT,720,12,Color(0.80,0.86,0.82,0.78))
 	if player.health <= 30.0:
 		var pulse: float = 0.5+0.5*sin(menu_time*7.0)
 		draw_rect(full,Color(0.55,0.04,0.03,0.06+0.05*pulse),true)
@@ -3531,7 +3788,7 @@ func _draw_menu() -> void:
 	draw_line(Vector2(panel.position.x+28,536),Vector2(panel.end.x-28,536),Color("33443f"),1.0)
 	draw_string(ui_font,Vector2(686,568),"CALLSIGN  |  %s" % _callsign(),HORIZONTAL_ALIGNMENT_LEFT,494,14,Color("d7e2d8"))
 	draw_string(ui_font,Vector2(686,596),"RANK  |  %s     STARS  |  %02d" % [("VETERAN" if unlocked_level >= 6 else "FIELD RANGER"),cleared_stars],HORIZONTAL_ALIGNMENT_LEFT,494,13,Color("a8bbb0"))
-	draw_string(ui_font,Vector2(72,686),"BUILD 2.0.4  |  SOLO CAMPAIGN  |  ONLINE CO-OP  |  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("9bada2"))
+	draw_string(ui_font,Vector2(72,686),"BUILD 2.0.5  |  SOLO CAMPAIGN  |  ONLINE CO-OP  |  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("9bada2"))
 	draw_string(ui_font,Vector2(908,686),"F11  FULLSCREEN",HORIZONTAL_ALIGNMENT_RIGHT,300,12,Color("7f9389"))
 
 func _draw_title_background() -> void:
