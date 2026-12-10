@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.0.1)"
+        description: "Release tag (e.g. v2.0.4)"
         required: true
-        default: "v2.0.1"
+        default: "v2.0.4"
 
 permissions:
   contents: write
@@ -36,7 +36,7 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Setup JDK 17 for Android export
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -60,11 +60,21 @@ jobs:
           mv /tmp/godot_dl/tpl/templates/* "${TEMPLATE_DIR}/"
           rm -rf /tmp/godot_dl
 
-      - name: Configure Android debug keystore and Godot editor settings
+      - name: Configure Android release keystore and Godot editor settings
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          KEYSTORE="/tmp/debug.keystore"
+          RELEASE_KEYSTORE="/tmp/battlerush2d-release.keystore"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RELEASE_KEYSTORE}"
+          chmod 600 "${RELEASE_KEYSTORE}"
+          keytool -list -keystore "${RELEASE_KEYSTORE}" -storepass "${ANDROID_KEYSTORE_PASSWORD}"
+
+          DEBUG_KEYSTORE="/tmp/debug.keystore"
           keytool -genkeypair -v \
-            -keystore "${KEYSTORE}" \
+            -keystore "${DEBUG_KEYSTORE}" \
             -storepass android \
             -alias androiddebugkey \
             -keypass android \
@@ -82,13 +92,16 @@ jobs:
           [resource]
           export/android/java_sdk_path = "${JAVA_HOME}"
           export/android/android_sdk_path = "${ANDROID_SDK}"
-          export/android/debug_keystore = "${KEYSTORE}"
+          export/android/debug_keystore = "${DEBUG_KEYSTORE}"
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           EOF
           done
 
-          sed -i "s|^keystore/debug=.*|keystore/debug=\"${KEYSTORE}\"|" export_presets.cfg
+          sed -i "s|^keystore/debug=.*|keystore/debug=\"${DEBUG_KEYSTORE}\"|" export_presets.cfg
+          sed -i "s|^keystore/release=.*|keystore/release=\"${RELEASE_KEYSTORE}\"|" export_presets.cfg
+          sed -i "s|^keystore/release_user=.*|keystore/release_user=\"${ANDROID_KEY_ALIAS}\"|" export_presets.cfg
+          sed -i "s|^keystore/release_password=.*|keystore/release_password=\"${ANDROID_KEY_PASSWORD}\"|" export_presets.cfg
 
       - name: Import project and run headless smoke test
         run: |
@@ -96,15 +109,19 @@ jobs:
           godot --headless --path . --import
           godot --headless --path . --quit-after 30
 
-      - name: Export builds (Android, Windows, Linux, macOS)
+      - name: Export builds (Release-Signed Android, Windows, Linux, macOS)
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           mkdir -p builds/android builds/windows builds/linux builds/macos release_assets
 
-          godot --headless --path . --export-debug "Android" builds/android/BattleRush2D.apk
+          godot --headless --path . --export-release "Android" builds/android/BattleRush2D.apk
           godot --headless --path . --export-release "Windows" builds/windows/BattleRush2D.exe
           godot --headless --path . --export-release "Linux" builds/linux/BattleRush2D.x86_64
           godot --headless --path . --export-release "macOS" builds/macos/BattleRush2D.zip
+
+          # Verify Android APK release signature (v1/v2/v3)
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1)
+          "${APKSIGNER}" verify --verbose --print-certs builds/android/BattleRush2D.apk
 
           cp builds/android/BattleRush2D.apk "release_assets/BattleRush2D-${TAG}-android.apk"
           cp builds/windows/BattleRush2D.exe "release_assets/BattleRush2D-${TAG}-windows.exe"

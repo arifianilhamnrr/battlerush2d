@@ -3531,7 +3531,7 @@ func _draw_menu() -> void:
 	draw_line(Vector2(panel.position.x+28,536),Vector2(panel.end.x-28,536),Color("33443f"),1.0)
 	draw_string(ui_font,Vector2(686,568),"CALLSIGN  |  %s" % _callsign(),HORIZONTAL_ALIGNMENT_LEFT,494,14,Color("d7e2d8"))
 	draw_string(ui_font,Vector2(686,596),"RANK  |  %s     STARS  |  %02d" % [("VETERAN" if unlocked_level >= 6 else "FIELD RANGER"),cleared_stars],HORIZONTAL_ALIGNMENT_LEFT,494,13,Color("a8bbb0"))
-	draw_string(ui_font,Vector2(72,686),"BUILD 2.0.3  |  SOLO CAMPAIGN  |  ONLINE CO-OP  |  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("9bada2"))
+	draw_string(ui_font,Vector2(72,686),"BUILD 2.0.4  |  SOLO CAMPAIGN  |  ONLINE CO-OP  |  BATTLE ROYALE",HORIZONTAL_ALIGNMENT_LEFT,700,12,Color("9bada2"))
 	draw_string(ui_font,Vector2(908,686),"F11  FULLSCREEN",HORIZONTAL_ALIGNMENT_RIGHT,300,12,Color("7f9389"))
 
 func _draw_title_background() -> void:
